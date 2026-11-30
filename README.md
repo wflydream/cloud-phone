@@ -24,7 +24,7 @@ Android 14 AVD (x86_64, KVM, 540x960)
 ## 用法
 
 ```bash
-./phone.sh 50          # 起一台，约 6 分钟后打印链接和面板账号
+./phone.sh 50          # 起一台，面板就绪后打印链接
 ```
 
 等价的底层命令：
@@ -33,17 +33,17 @@ Android 14 AVD (x86_64, KVM, 540x960)
 gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 ```
 
-链接从私有 state 仓库读（`state/url.txt`），同时写 actions cache 保存 TikTok 登录态。
+面板链接从私有仓库 `wflydream/cloud-phone-state` 的 `url.txt` 读取。面板会先就绪，TikTok 安装完成后再打开 App。登录留在本次模拟器，结束后下次需重新登录。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `.github/workflows/cloud-phone.yml` | 全部流水线：KVM、AVD、scrcpy/x11vnc/websockify/nginx、隧道、链接发布、TikTok 安装、登录态缓存 |
+| `.github/workflows/cloud-phone.yml` | 云手机、控制面板、私有链接和 TikTok 安装 |
 | `control.py` | 面板后端（HTTP，端口 8090）：`/api/cmd`、`/api/app`、`/api/open`、`/api/tap`、`/api/swipe`、`/api/shot`、`/api/sh`（guest shell）、`/api/run`（runner shell） |
 | `panel.html` | 面板前端，iframe 内嵌 noVNC，左侧按钮 |
 | `nginx.conf` | basic auth + 同域反代；访问日志到 `/tmp/nginx-access.log`（含 `user=`） |
-| `phone.sh` | 本机一键起机并打印链接、面板账号 |
+| `phone.sh` | 本机一键起机并输出面板链接 |
 | `poll_url.sh` | 轮询私有 state 仓库拿新链接（job 未结束时 GitHub `/logs` 404，别扒日志） |
 | `drive.py` | 本机驱动脚本（sh/run/tap/drag/key/app/dump/shot） |
 | `finish_tiktok.py`, `tiktok_install.sh` | TikTok 过门脚本与安装命令（历史用途，保留） |
@@ -80,7 +80,7 @@ GET /api/run?cmd=<shell 命令>           # runner 上执行（下载、adb inst
 
 - 公共仓库 + 标准 Linux runner **不限分钟**；私有仓库才计入 2,000 分钟/月免费额度（本仓库已转 public）。
 - 单 job 硬上限 6 小时，workflow 设 `timeout-minutes: 350`。
-- 到点 VM 整体销毁，链接失效；数据只保留 actions cache 里的 TikTok 登录态。
+- 到点 VM 与当前 TikTok 登录态一起销毁，链接失效。
 - GitHub Acceptable Use 要求任务与仓库构建/测试相关，长期常驻有账号风险，建议按需短开。
 
 ## 踩坑记录（都踩过并修了）
@@ -96,7 +96,7 @@ GET /api/run?cmd=<shell 命令>           # runner 上执行（下载、adb inst
 | guest ping 不通 | Android shell 无 raw socket 权限，ICMP 必失败 | 用 `dumpsys connectivity` 看 `VALIDATED`，别用 ping 判网 |
 | `-dns-server` 后 guest 丢路由 | 模拟器参数覆盖 | 不加，用默认 NAT/DNS |
 | job 未结束时扒日志拿 URL 失败 | GitHub `/logs` 返回 404，页面反爬 | URL 走私有 state 仓库 / ntfy；不再扒日志 |
-| TikTok 无游客浏览 | 美区 47.9.3 强制登录；TikTok Lite 提示 "not available in your country" | App 内容需登录（登录态用 actions cache 持久化）；网页版 tiktok.com 可免登录观看 |
+| TikTok 无游客浏览 | 美区 47.9.3 强制登录；TikTok Lite 提示 "not available in your country" | 由测试账号本人在当前设备登录。网页版 tiktok.com 可免登录观看普通视频 |
 
 ## 证据
 
