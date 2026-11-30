@@ -15,11 +15,12 @@ from tempfile import TemporaryDirectory
 CONFIG_ENV = "CLOUD_PHONE_PROFILE_CONFIG"
 OBJECT = "profiles/phone-v1.tar.zst.age"
 MANIFEST = "profile.json"
-DATA_FILES = (
+INTERNAL_DATA_FILES = (
     "userdata-qemu.img", "userdata-qemu.img.qcow2",
     "encryptionkey.img", "encryptionkey.img.qcow2",
-    "sdcard.img", "sdcard.img.qcow2",
 )
+# The restore allowlist still accepts older profiles that included an SD disk.
+DATA_FILES = (*INTERNAL_DATA_FILES, "sdcard.img", "sdcard.img.qcow2")
 MAX_ENCRYPTED = 5 * 1024 ** 3
 MAX_UNPACKED = 16 * 1024 ** 3
 AVD_FIELDS = ("AvdId", "abi.type", "image.sysdir.1", "hw.device.name", "disk.dataPartition.size")
@@ -110,11 +111,13 @@ class Storage:
 
 
 def save(avd, metadata, identity, work, storage):
-    files = [name for name in DATA_FILES if (avd / name).is_file() and not (avd / name).is_symlink()]
+    files = [name for name in INTERNAL_DATA_FILES if (avd / name).is_file() and not (avd / name).is_symlink()]
     if not set(files).intersection(DATA_FILES[:2]):
         raise ProfileError("No Android user data disk exists to save")
-    if sum((avd / name).stat().st_size for name in files) > MAX_UNPACKED:
+    disk_stats = [(avd / name).stat() for name in files]
+    if sum(item.st_size for item in disk_stats) > MAX_UNPACKED:
         raise ProfileError("AVD data disks exceed the restore size limit")
+    print(f"PROFILE_INTERNAL_ALLOCATED {sum(item.st_blocks for item in disk_stats) * 512} bytes")
     (work / MANIFEST).write_text(json.dumps(metadata))
     recipient = subprocess.check_output(["age-keygen", "-y", str(identity)], text=True, stderr=subprocess.DEVNULL).strip()
     sealed = work / "profile.tar.zst.age"

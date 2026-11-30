@@ -190,6 +190,17 @@ jobs:
           done
           # 先收掉远程控制，再等模拟器进程退出。失败时保留 R2 上一个已保存版本。
           kill "$CONTROL_PID" "$TUNNEL_PID" 2>/dev/null || true
+          if adb shell pm path com.zhiliaoapp.musically | grep -q '^package:'; then
+            # 只清应用的标准缓存，保留应用数据及系统账号。
+            if timeout 30 adb shell pm clear --user 0 --cache-only com.zhiliaoapp.musically | grep -q '^Success'; then
+              echo "TikTok disposable cache cleared"
+            else
+              echo "TikTok cache cleanup skipped"
+            fi
+          fi
+          if adb shell sm help 2>&1 | grep -q 'fstrim'; then
+            timeout 90 adb shell sm fstrim >/dev/null 2>&1 || echo "Android free-block trim skipped"
+          fi
           timeout 25 adb shell sync
           timeout 25 adb emu kill
           timeout 60 tail --pid="$EMULATOR_PID" -f /dev/null

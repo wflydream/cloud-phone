@@ -43,7 +43,7 @@ gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 默认从 `main` 手动启动时会尝试恢复。未配置 Secret 时仍可启动临时设备。需要干净设备时，在 Actions 手动运行界面把 `persist_profile` 取消勾选。持久模式下同一份数据同时只供一台设备使用，面板的 Runner Shell 关闭，其他设备操作照常。
 
 1. 首次进入 Android 后登录 TikTok 测试账号。验证结束前点「保存并关机」。
-2. 模拟器退出后才会压缩并加密数据盘。以 GitHub Actions 日志 `PROFILE_SAVED` 和任务成功为准。任务到期或直接取消时，本次修改不会保存。
+2. 关机前清理 TikTok 的标准缓存，并在 Android 支持时回收空闲磁盘块。之后压缩并加密内部数据盘和密钥盘，保留账号与应用数据。分离的 SD 卡镜像不写入新备份。以 GitHub Actions 的 `PROFILE_SAVED` 和任务成功为准。任务到期或直接取消时，本次修改不会保存。
 3. 下次启动看到 `PROFILE_RESTORED` 后打开 TikTok。使用同一 Android 镜像、Emulator 和 AVD 配置。会话是否仍有效由 TikTok 决定。
 
 R2 只保留一份最新的加密备份，单份最多 5 GiB。保存或恢复失败时，已有备份继续保留。请用 Actions 的 `PROFILE_SAVED` 确认写入结果。
