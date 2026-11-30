@@ -46,7 +46,7 @@ gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 2. 模拟器退出后才会压缩并加密数据盘。以 GitHub Actions 日志 `PROFILE_SAVED` 和任务成功为准。任务到期或直接取消时，本次修改不会保存。
 3. 下次启动看到 `PROFILE_RESTORED` 后打开 TikTok。使用同一 Android 镜像、Emulator 和 AVD 配置。会话是否仍有效由 TikTok 决定。
 
-R2 只保留一份最新的加密备份，单份最多 2 GiB。恢复失败时任务中止，已有备份继续保留。
+R2 只保留一份最新的加密备份，单份最多 5 GiB。保存或恢复失败时，已有备份继续保留。请用 Actions 的 `PROFILE_SAVED` 确认写入结果。
 
 ## 文件
 

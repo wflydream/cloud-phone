@@ -20,7 +20,7 @@ DATA_FILES = (
     "encryptionkey.img", "encryptionkey.img.qcow2",
     "sdcard.img", "sdcard.img.qcow2",
 )
-MAX_ENCRYPTED = 2 * 1024 ** 3
+MAX_ENCRYPTED = 5 * 1024 ** 3
 MAX_UNPACKED = 16 * 1024 ** 3
 AVD_FIELDS = ("AvdId", "abi.type", "image.sysdir.1", "hw.device.name", "disk.dataPartition.size")
 
@@ -91,7 +91,7 @@ class Storage:
         if item is None:
             return False
         if not 0 < item["Size"] <= MAX_ENCRYPTED:
-            raise ProfileError("Stored profile exceeds the allowed size")
+            raise ProfileError(f"Stored profile size {item['Size']} bytes is outside the allowed range (max {MAX_ENCRYPTED})")
         self.aws("s3", "cp", self.uri, str(destination), "--only-show-errors")
         if destination.stat().st_size != item["Size"]:
             raise ProfileError("Downloaded profile size does not match R2")
@@ -100,7 +100,7 @@ class Storage:
     def upload(self, source):
         size = source.stat().st_size
         if not 0 < size <= MAX_ENCRYPTED:
-            raise ProfileError("Encrypted profile exceeds the 2 GiB storage cap")
+            raise ProfileError(f"Encrypted profile size {size} bytes is outside the allowed range (max {MAX_ENCRYPTED})")
         self.aws("s3", "cp", str(source), self.uri, "--only-show-errors")
         result = json.loads(self.aws("s3api", "head-object", "--bucket", self.bucket, "--key",
                                     OBJECT, "--query", "ContentLength", "--output", "json"))
