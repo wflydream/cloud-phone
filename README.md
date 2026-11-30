@@ -24,7 +24,8 @@ Android 14 AVD (x86_64, KVM, 540x960)
 ## 用法
 
 ```bash
-./phone.sh 50          # 起一台，面板就绪后打印链接
+./phone.sh 50          # 复用运行中的手机，或启动一台新手机
+./phone.sh --new 50    # 明确启动一台新手机
 ```
 
 等价的底层命令：
@@ -33,7 +34,7 @@ Android 14 AVD (x86_64, KVM, 540x960)
 gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 ```
 
-面板链接从私有仓库 `wflydream/cloud-phone-state` 的 `url.txt` 读取。面板会先就绪，TikTok 安装完成后再打开 App。登录留在本次模拟器，结束后下次需重新登录。
+面板链接从私有仓库 `wflydream/cloud-phone-state` 的 `url.txt` 读取，发布链接时记录对应的 Actions 运行编号。面板会先就绪，TikTok 安装完成后再打开 App。复用同一台手机可以继续使用当前登录状态，任务结束或新开设备后需重新登录。
 
 ## 文件
 

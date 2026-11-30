@@ -1,29 +1,80 @@
 #!/usr/bin/env bash
-# 起一台云端安卓机，只输出面板链接。
-# 用法：./phone.sh [分钟数=50]
-set -uo pipefail
+# 复用运行中的云手机，或启动一台新设备。标准输出只含面板链接。
+# 用法：./phone.sh [--new] [分钟数=50]
+set -euo pipefail
+
+NEW=0
+if [ "${1:-}" = "--new" ]; then
+  NEW=1
+  shift
+fi
 MIN=${1:-50}
+if [ "$#" -gt 1 ] || ! [[ "$MIN" =~ ^[1-9][0-9]*$ ]]; then
+  echo '用法：./phone.sh [--new] [分钟数=50]' >&2
+  exit 2
+fi
+
 REPO=wflydream/cloud-phone
 STATE=wflydream/cloud-phone-state
 : "${GH_TOKEN:=$(python3 -c "import json;print(json.load(open('/Users/wfly/Documents/code/wfly/bolierplate/.secrets/github/wflydream.json'))['full'])")}"
 export GH_TOKEN
 
-# 记住旧链接，等到出现不同的才认为新机器就绪
-OLD=$(gh api "repos/$STATE/contents/url.txt" -q .content 2>/dev/null | base64 -d 2>/dev/null || true)
-gh workflow run cloud-phone.yml -R "$REPO" -f minutes="$MIN" || exit 1
-sleep 15
-RID=$(gh api "repos/$REPO/actions/runs?per_page=1" -q '.workflow_runs[0].id')
-echo "run $RID，等待面板链接；TikTok 安装可能稍后完成。" >&2
+latest_run() {
+  gh run list -R "$REPO" --workflow cloud-phone.yml --limit 20 --json databaseId,status --jq "$1"
+}
 
-end=$((SECONDS+900)); URL=""
-while [ $SECONDS -lt $end ]; do
-  URL=$(gh api "repos/$STATE/contents/url.txt" -q .content 2>/dev/null | base64 -d 2>/dev/null || true)
-  if [ -n "$URL" ] && [ "$URL" != "$OLD" ]; then break; fi
-  URL=""
-  st=$(gh api "repos/$REPO/actions/runs/$RID" -q .conclusion 2>/dev/null || true)
-  case "$st" in success|failure|cancelled|timed_out) echo "run 提前结束: $st" >&2; exit 1;; esac
-  sleep 20
+RID=""
+if [ "$NEW" -eq 0 ]; then
+  RID=$(latest_run '[.[] | select(.status != "completed")][0].databaseId // empty')
+fi
+
+if [ -n "$RID" ]; then
+  echo "复用运行中的云手机 $RID" >&2
+else
+  PREVIOUS=$(latest_run '.[0].databaseId // empty')
+  DISPATCH=$(gh workflow run cloud-phone.yml -R "$REPO" -f minutes="$MIN")
+  if [[ "$DISPATCH" =~ /actions/runs/([0-9]+)[[:space:]]*$ ]]; then
+    RID=${BASH_REMATCH[1]}
+  else
+    for ((attempt = 0; attempt < 15; attempt++)); do
+      RID=$(latest_run '.[0].databaseId // empty')
+      if [ -n "$RID" ] && [ "$RID" != "$PREVIOUS" ]; then break; fi
+      RID=""
+      sleep 2
+    done
+  fi
+  [ -n "$RID" ] || { echo '已提交启动请求，暂未查到运行编号。' >&2; exit 1; }
+  echo "已启动云手机 ${RID}，等待面板就绪。" >&2
+fi
+
+end=$((SECONDS + 900))
+while [ "$SECONDS" -lt "$end" ]; do
+  run=$(gh run view "$RID" -R "$REPO" --json status,startedAt,conclusion)
+  status=$(printf '%s' "$run" | jq -r .status)
+  if [ "$status" = completed ]; then
+    printf '云手机任务已结束（%s）\n' "$(printf '%s' "$run" | jq -r .conclusion)" >&2
+    exit 1
+  fi
+  started=$(printf '%s' "$run" | jq -r '.startedAt // ""')
+  if [ "$status" = in_progress ] && [ -n "$started" ]; then
+    row=$(gh api -X GET "repos/$STATE/commits" -f path=url.txt -F per_page=1 \
+      --jq '.[0] | [.sha,.commit.committer.date,.commit.message] | @tsv')
+    if [ -n "$row" ]; then
+      IFS=$'\t' read -r ref published message <<< "$row"
+      # 兼容仍在运行的旧版：其私有状态提交仅标记为 url。
+      if [ "$message" = "cloud-phone run $RID" ] ||
+        { [ "$message" = url ] && [[ "$published" > "$started" ]]; }; then
+        url=$(gh api -X GET "repos/$STATE/contents/url.txt" -f ref="$ref" --jq .content | base64 -d)
+        if [[ "$url" =~ ^https://[a-z0-9-]+\.trycloudflare\.com/panel\.html$ ]] &&
+          [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 7 "$url" || true)" = 401 ]; then
+          printf '%s\n' "$url"
+          exit 0
+        fi
+      fi
+    fi
+  fi
+  sleep 15
 done
-[ -n "$URL" ] || { echo "超时，手动看 https://github.com/$REPO/actions/runs/$RID" >&2; exit 1; }
 
-echo "$URL"
+echo "等待面板超时，查看 https://github.com/$REPO/actions/runs/$RID" >&2
+exit 1

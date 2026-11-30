@@ -93,7 +93,7 @@ jobs:
           OLD=$(curl -s -H "Authorization: token $STATE_PAT" \
                  "https://api.github.com/repos/wflydream/cloud-phone-state/contents/url.txt" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sha",""))' 2>/dev/null)
           for i in 1 2 3; do
-            BODY=$(python3 -c 'import json,sys;print(json.dumps({"message":"url","content":sys.argv[1],**({"sha":sys.argv[2]} if sys.argv[2] else {})}))' "$B64" "$OLD")
+            BODY=$(python3 -c 'import json,os,sys;print(json.dumps({"message":"cloud-phone run "+os.environ["GITHUB_RUN_ID"],"content":sys.argv[1],**({"sha":sys.argv[2]} if sys.argv[2] else {})}))' "$B64" "$OLD")
             if curl -s -X PUT -H "Authorization: token $STATE_PAT" \
                  -H 'Accept: application/vnd.github+json' \
                  -d "$BODY" \
