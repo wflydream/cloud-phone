@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """云端安卓机控制面板后端：按钮 -> adb shell input，截图 -> /shots/。"""
 import os
+from pathlib import Path
 import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,7 @@ SHOTS = os.environ.get("SHOTS_DIR", "/opt/panel/shots")
 os.makedirs(SHOTS, exist_ok=True)
 
 ADB = ["adb", "shell"]
+PROFILE_DIR = Path(os.environ["PROFILE_CONTROL_DIR"]) if os.environ.get("PROFILE_CONTROL_DIR") else None
 
 
 def sh(*args, timeout=15):
@@ -54,7 +56,16 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
-        if u.path == "/api/cmd":
+        if u.path == "/api/profile":
+            if PROFILE_DIR is None:
+                self._send('{"enabled":false,"available":false}')
+            elif (PROFILE_DIR / "ready").is_file():
+                self._send('{"enabled":true,"available":true}')
+            else:
+                self._send('{"enabled":true,"available":false}')
+        elif PROFILE_DIR and (PROFILE_DIR / "save").exists():
+            self.send_error(409, "Profile shutdown requested")
+        elif u.path == "/api/cmd":
             c = (parse_qs(u.query).get("c") or [""])[0]
             self._send('{"r":"%s"}' % cmd(c))
         elif u.path.startswith("/shots/"):
@@ -72,6 +83,8 @@ class H(BaseHTTPRequestHandler):
             sh("monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1")
             self._send('{"r":"ok"}')
         elif u.path == "/api/run":
+            if PROFILE_DIR is not None:
+                return self.send_error(403, "Runner shell is disabled for persisted devices")
             c = (parse_qs(u.query).get("cmd") or [""])[0]
             r = subprocess.run(c, shell=True, capture_output=True, timeout=280)
             self._send((r.stdout + r.stderr).decode(errors="replace")[-4000:] or "(no output)", "text/plain")
@@ -94,6 +107,16 @@ class H(BaseHTTPRequestHandler):
             self._send('{"r":"ok","url":"/shots/latest.png?%d"}' % time.time())
         else:
             self.send_error(404)
+
+    def do_POST(self):
+        if urlparse(self.path).path != "/api/profile/save-and-stop":
+            return self.send_error(404)
+        if self.headers.get("X-Cloud-Phone-Action") != "save-and-stop":
+            return self.send_error(403)
+        if PROFILE_DIR is None or not (PROFILE_DIR / "ready").is_file():
+            return self.send_error(409, "Profile is not ready to save")
+        (PROFILE_DIR / "save").touch()
+        self._send('{"requested":true}')
 
     def log_message(self, *a):
         pass

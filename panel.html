@@ -25,6 +25,8 @@
     <button data-app="com.google.android.youtube">▶ YouTube</button>
     <button data-app="com.zhiliaoapp.musically">♪ TikTok</button>
     <button data-open="https://www.tiktok.com/">🎬 TikTok 网页版</button>
+    <button id="saveStop" hidden>保存并关机</button>
+    <span id="saveStatus" role="status"></span>
     <a id="shotlink" target="_blank" style="display:none">看截图</a>
   </div>
   <iframe id="vnc" src="/vnc.html?autoconnect=true&resize=scale&reconnect=true&compression=1&quality=6"></iframe>
@@ -39,6 +41,38 @@ for (const b of document.querySelectorAll('button[data-open]')) {
 for (const b of document.querySelectorAll('button[data-app]')) {
   b.onclick = () => fetch('/api/app?pkg=' + b.dataset.app);
 }
+const saveStop = document.getElementById('saveStop');
+const saveStatus = document.getElementById('saveStatus');
+async function checkProfile() {
+  try {
+    const response = await fetch('/api/profile');
+    if (response.ok) {
+      const profile = await response.json();
+      if (profile.available) saveStop.hidden = false;
+      if (!profile.enabled || profile.available) return;
+    }
+    if (response.status === 404) return;
+  } catch {
+    // The panel can come up before the device is ready.
+  }
+  setTimeout(checkProfile, 5000);
+}
+checkProfile();
+saveStop.onclick = async () => {
+  if (!window.confirm('保存本次 Android 数据并关机？')) return;
+  saveStop.disabled = true;
+  try {
+    const response = await fetch('/api/profile/save-and-stop', {
+      method: 'POST',
+      headers: { 'X-Cloud-Phone-Action': 'save-and-stop' }
+    });
+    if (!response.ok) throw new Error();
+    saveStatus.textContent = '已请求保存。请到 Actions 核对保存结果。';
+  } catch {
+    saveStatus.textContent = '未确认请求。请核对 Actions 状态。';
+    saveStop.disabled = false;
+  }
+};
 document.getElementById('shot').onclick = async () => {
   const r = await (await fetch('/api/shot')).json();
   const a = document.getElementById('shotlink');

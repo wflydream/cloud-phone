@@ -34,7 +34,19 @@ Android 14 AVD (x86_64, KVM, 540x960)
 gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 ```
 
-面板链接从私有仓库 `wflydream/cloud-phone-state` 的 `url.txt` 读取，发布链接时记录对应的 Actions 运行编号。面板会先就绪，TikTok 安装完成后再打开 App。复用同一台手机可以继续使用当前登录状态，任务结束或新开设备后需重新登录。
+面板链接从私有仓库 `wflydream/cloud-phone-state` 的 `url.txt` 读取，发布链接时记录对应的 Actions 运行编号。面板会先就绪，TikTok 安装完成后再打开 App。复用同一台手机可以继续使用当前登录状态。
+
+## 跨任务保留 Android 数据
+
+给 GitHub 仓库配置 `CLOUD_PHONE_PROFILE_CONFIG`。它应是一份 JSON，字段为 `endpoint`、`bucket`、`access_key`、`secret_key` 和 `age_identity`。使用专用私有 R2 桶及只对该桶有读写权限的密钥。AGE 私钥使用 `age-keygen` 生成，整份配置只写入 Actions Secrets。
+
+默认从 `main` 手动启动时会尝试恢复。未配置 Secret 时仍可启动临时设备。需要干净设备时，在 Actions 手动运行界面把 `persist_profile` 取消勾选。持久模式下同一份数据同时只供一台设备使用，面板的 Runner Shell 关闭，其他设备操作照常。
+
+1. 首次进入 Android 后登录 TikTok 测试账号。验证结束前点「保存并关机」。
+2. 模拟器退出后才会压缩并加密数据盘。以 GitHub Actions 日志 `PROFILE_SAVED` 和任务成功为准。任务到期或直接取消时，本次修改不会保存。
+3. 下次启动看到 `PROFILE_RESTORED` 后打开 TikTok。使用同一 Android 镜像、Emulator 和 AVD 配置。会话是否仍有效由 TikTok 决定。
+
+R2 只保留一份最新的加密备份，单份最多 2 GiB。恢复失败时任务中止，已有备份继续保留。
 
 ## 文件
 
@@ -42,6 +54,7 @@ gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 |---|---|
 | `.github/workflows/cloud-phone.yml` | 云手机、控制面板、私有链接和 TikTok 安装 |
 | `control.py` | 面板后端（HTTP，端口 8090）：`/api/cmd`、`/api/app`、`/api/open`、`/api/tap`、`/api/swipe`、`/api/shot`、`/api/sh`（guest shell）、`/api/run`（runner shell） |
+| `avd_profile.py` | Android 数据盘的压缩、加密、R2 保存和恢复校验 |
 | `panel.html` | 面板前端，iframe 内嵌 noVNC，左侧按钮 |
 | `nginx.conf` | basic auth + 同域反代；访问日志到 `/tmp/nginx-access.log`（含 `user=`） |
 | `phone.sh` | 本机一键起机并输出面板链接 |
@@ -82,7 +95,7 @@ GET /api/run?cmd=<shell 命令>           # runner 上执行（下载、adb inst
 
 - 公共仓库 + 标准 Linux runner **不限分钟**；私有仓库才计入 2,000 分钟/月免费额度（本仓库已转 public）。
 - 单 job 硬上限 6 小时，workflow 设 `timeout-minutes: 350`。
-- 到点 VM 与当前 TikTok 登录态一起销毁，链接失效。
+- 到点 VM 销毁，链接失效。跨任务复用的数据来自上一次成功保存的加密备份。
 - GitHub Acceptable Use 要求任务与仓库构建/测试相关，长期常驻有账号风险，建议按需短开。
 
 ## 踩坑记录（都踩过并修了）
