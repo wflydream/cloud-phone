@@ -107,11 +107,24 @@ jobs:
 
           curl -sL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x /tmp/cloudflared
-          /tmp/cloudflared tunnel --url http://localhost:8080 --no-autoupdate --protocol http2 > /tmp/tunnel.log 2>&1 &
-          TUNNEL_PID=$!
-          for i in $(seq 1 90); do grep -qE "https://[a-z0-9-]+\.trycloudflare\.com" /tmp/tunnel.log && break; sleep 2; done
-          URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log | head -1)
-          [ -n "$URL" ] || { tail -30 /tmp/tunnel.log; exit 1; }
+          URL=""
+          for attempt in 1 2 3; do
+            /tmp/cloudflared tunnel --url http://localhost:8080 --no-autoupdate --protocol http2 > /tmp/tunnel.log 2>&1 &
+            TUNNEL_PID=$!
+            for i in $(seq 1 45); do
+              URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log | head -1 || true)
+              if [ -n "$URL" ] || ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
+              sleep 2
+            done
+            if [ -n "$URL" ]; then break; fi
+            kill "$TUNNEL_PID" 2>/dev/null || true
+            wait "$TUNNEL_PID" 2>/dev/null || true
+            if [ "$attempt" -lt 3 ]; then
+              echo "Quick tunnel not ready. Retrying after $((attempt * 20)) seconds."
+              sleep "$((attempt * 20))"
+            fi
+          done
+          [ -n "$URL" ] || { echo 'Quick tunnel provisioning failed'; exit 1; }
           # 链接只写进私有仓库 cloud-phone-state（公开仓库日志里不出现 URL）
           printf '%s' "$URL/panel.html" > /tmp/url.txt
           B64=$(base64 -w0 /tmp/url.txt)
