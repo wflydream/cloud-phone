@@ -46,7 +46,7 @@ jobs:
           ts() { date +%T; }
           Xvfb :99 -screen 0 1000x900x24 >/dev/null 2>&1 &
           export DISPLAY=:99
-          emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 3072 -cores 4 \
+          emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 4096 -cores 4 \
             -gpu swiftshader_indirect -netdelay none -netspeed full \
             > /tmp/emu.log 2>&1 &
           wait_boot() { timeout 480 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 5; done'; }
@@ -67,7 +67,6 @@ jobs:
               sleep 3
             done ) &
 
-          LIBGL_ALWAYS_SOFTWARE=1 SDL_RENDER_DRIVER=software scrcpy --max-size 540 --max-fps 30 --video-bit-rate 1M --no-audio --window-title phone > /tmp/scrcpy.log 2>&1 &
           sleep 8
           pgrep -a scrcpy || { echo "SCRCPY PROBLEM"; tail -20 /tmp/scrcpy.log; }
 

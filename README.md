@@ -63,6 +63,7 @@ GET /api/run?cmd=<shell 命令>           # runner 上执行（下载、adb inst
 
 ## 性能（实测）
 
+- 公开仓库的标准 Linux Runner 提供 4 vCPU、16 GB RAM。Android 启动时分配 4 GB RAM、4 核，scrcpy 由单个守护循环负责启动和重试。
 - 输入 → 画面变化：**280–624 ms**，中位 ~290 ms（5 次取样）。
 - API 往返（含 adb 启动）：1.0–1.9 s。
 - 参数：540x960/240dpi、scrcpy 540/30fps/1M、`x11vnc -wait 2 -defer 0`、Xvfb 1000x900。
