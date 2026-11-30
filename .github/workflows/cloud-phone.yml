@@ -163,10 +163,13 @@ jobs:
             curl -sL --max-time 240 -A 'Mozilla/5.0 (Linux; Android 14)' -o /tmp/tiktok.apk \
               'https://d.apkpure.com/b/APK/com.zhiliaoapp.musically?version=latest' || true
             echo "tiktok dl bytes: $(stat -c%s /tmp/tiktok.apk 2>/dev/null || echo 0) $(ts)"
+            APKS=()
             if [ -f /tmp/tiktok.apk ] && [ "$(head -c 2 /tmp/tiktok.apk)" = "PK" ]; then
               mkdir -p /tmp/tkx && unzip -oq /tmp/tiktok.apk -d /tmp/tkx
               mapfile -t APKS < <(find /tmp/tkx -name '*.apk')
-              if [ "${#APKS[@]}" -gt 0 ]; then timeout 300 adb install-multiple -r "${APKS[@]}" 2>&1 | tail -4 || true; fi
+            fi
+            if [ "${#APKS[@]}" -gt 0 ]; then
+              timeout 300 adb install-multiple -r "${APKS[@]}" 2>&1 | tail -4 || true
             elif [ -f /tmp/tiktok.apk ]; then
               timeout 300 adb install -r /tmp/tiktok.apk 2>&1 | tail -4 || true
             fi
