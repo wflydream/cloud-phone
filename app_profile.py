@@ -1,8 +1,10 @@
 """Archive and restore Android package data on an isolated runner."""
+import hashlib
 from pathlib import Path
 import re
 import shlex
 import subprocess
+from tempfile import TemporaryDirectory
 
 APP_MARKER = ".cloud-phone-app-profile"
 
@@ -84,19 +86,29 @@ def restore_data(package, item):
     primary = owners.get(f"user/0/{package}")
     if primary is None:
         raise RuntimeError(f"Fresh package data directory unavailable: {package}")
-    with subprocess.Popen(["zstd", "-q", "-dc", str(archive)], stdout=subprocess.PIPE) as source:
-        result = subprocess.run(["adb", "shell", "-T", "tar -xpf - -C /data"], stdin=source.stdout,
-                                capture_output=True, timeout=150)
-        source.stdout.close()
-        decompression = source.wait(timeout=20)
-        if result.returncode or decompression:
+    remote = f"/data/local/tmp/cloud-phone-{package}.tar"
+    try:
+        with TemporaryDirectory(dir=archive.parent) as directory:
+            raw = Path(directory) / "app.tar"
+            with raw.open("wb") as output:
+                subprocess.run(["zstd", "-q", "-dc", str(archive)], stdout=output, check=True, timeout=180)
+            with raw.open("rb") as data:
+                expected = hashlib.file_digest(data, "sha256").hexdigest()
+            # The ADB file-transfer protocol preserves the binary tar across versions of adbd.
+            adb("push", str(raw), remote, timeout=240)
+        if shell("sha256sum", remote).partition(" ")[0] != expected:
+            raise RuntimeError(f"Transferred archive checksum mismatch for {package}")
+        result = subprocess.run(["adb", "shell", "-T", shlex.join(["tar", "-xpf", remote, "-C", "/data"])],
+                                capture_output=True, timeout=180)
+        if result.returncode:
             output = (result.stdout + result.stderr).decode(errors="replace").lower()
             reasons = ("no space left", "permission denied", "operation not permitted", "file exists",
                        "no such file", "read-only file system", "bad header", "short read", "empty archive",
                        "unexpected eof", "device offline", "no devices", "input/output error", "not a directory")
             detail = ", ".join(reason for reason in reasons if reason in output) or "no recognized tar error"
-            raise RuntimeError(f"Could not restore app data for {package} "
-                               f"(adb={result.returncode}, zstd={decompression}: {detail})")
+            raise RuntimeError(f"Could not extract the verified app archive for {package}: {detail}")
+    finally:
+        shell("rm", "-f", remote, check=False)
     marker = f"/data/user/0/{package}/{APP_MARKER}"
     if shell("cat", marker) != "verified":
         raise RuntimeError(f"Restored app marker unavailable: {package}")
