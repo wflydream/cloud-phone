@@ -57,7 +57,9 @@ os.makedirs(SHOTS, exist_ok=True)
 
 ADB = ["adb", "shell"]
 PROFILE_DIR = Path(os.environ["PROFILE_CONTROL_DIR"]) if os.environ.get("PROFILE_CONTROL_DIR") else None
-RUNNER_SHELL_DISABLED = PROFILE_DIR is not None or os.environ.get("APP_PROFILE_TEST") == "true"
+RUNNER_SHELL_DISABLED = PROFILE_DIR is not None or any(
+    os.environ.get(mode) == "true" for mode in ("APP_PROFILE_TEST", "REGION_TEST")
+)
 PASTE_LOCK = threading.Lock()
 KEY_EVENTS = {
     "back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "recents": "KEYCODE_APP_SWITCH",

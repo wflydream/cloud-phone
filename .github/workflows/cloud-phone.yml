@@ -1,5 +1,5 @@
 name: cloud-phone
-run-name: ${{ inputs.app_profile_test && 'cloud-phone app test' || 'cloud-phone' }}
+run-name: ${{ inputs.region_test && 'cloud-phone region test' || inputs.app_profile_test && 'cloud-phone app test' || 'cloud-phone' }}
 on:
   workflow_dispatch:
     inputs:
@@ -14,13 +14,17 @@ on:
         description: "Test restoring only Chrome and TikTok on a fresh device"
         type: boolean
         default: false
+      region_test:
+        description: "Read-only playback comparison through the temporary region relay"
+        type: boolean
+        default: false
 jobs:
   phone:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     concurrency:
-      group: cloud-phone-${{ inputs.persist_profile && !inputs.app_profile_test && github.ref == 'refs/heads/main' && 'profile' || github.run_id }}
+      group: cloud-phone-${{ inputs.persist_profile && !inputs.app_profile_test && !inputs.region_test && github.ref == 'refs/heads/main' && 'profile' || github.run_id }}
       cancel-in-progress: false
     timeout-minutes: 350
     steps:
@@ -52,7 +56,7 @@ jobs:
           grep -qx phone /tmp/avds.txt
       - name: Restore private Android profile
         id: profile
-        if: (inputs.persist_profile || inputs.app_profile_test) && github.ref == 'refs/heads/main'
+        if: (inputs.persist_profile || inputs.app_profile_test || inputs.region_test) && github.ref == 'refs/heads/main'
         env:
           CLOUD_PHONE_PROFILE_CONFIG: ${{ secrets.CLOUD_PHONE_PROFILE_CONFIG }}
           STATE_PAT: ${{ secrets.STATE_PAT }}
@@ -67,14 +71,16 @@ jobs:
         id: device
         env:
           MINUTES: "${{ inputs.minutes }}"
-          PROFILE_ENABLED: ${{ !inputs.app_profile_test && steps.profile.outputs.enabled == 'true' && 'true' || 'false' }}
+          PROFILE_ENABLED: ${{ !inputs.app_profile_test && !inputs.region_test && steps.profile.outputs.enabled == 'true' && 'true' || 'false' }}
           PROFILE_SOURCE_AVAILABLE: ${{ steps.profile.outputs.enabled }}
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
+          REGION_TEST: ${{ inputs.region_test }}
+          SAGEARC_REGION_RELAY: ${{ inputs.region_test && secrets.SAGEARC_REGION_RELAY || '' }}
           BASIC_USER: "${{ secrets.BASIC_USER }}"
           BASIC_PASS: "${{ secrets.BASIC_PASS }}"
           STATE_PAT: "${{ secrets.STATE_PAT }}"
           CLOUD_PHONE_HOSTNAME: ${{ vars.CLOUD_PHONE_HOSTNAME }}
-          CLOUD_PHONE_TUNNEL_TOKEN: ${{ !inputs.app_profile_test && steps.profile.outputs.enabled == 'true' && secrets.CLOUD_PHONE_TUNNEL_TOKEN || '' }}
+          CLOUD_PHONE_TUNNEL_TOKEN: ${{ !inputs.app_profile_test && !inputs.region_test && steps.profile.outputs.enabled == 'true' && secrets.CLOUD_PHONE_TUNNEL_TOKEN || '' }}
         run: |
           [[ "$MINUTES" =~ ^[1-9][0-9]{0,2}$ ]] && (( MINUTES <= 350 )) || { echo 'minutes must be 1 to 350'; exit 1; }
           tunnel_token_file=""
@@ -94,6 +100,19 @@ jobs:
           Xvfb :99 -screen 0 1000x900x24 >/dev/null 2>&1 &
           export DISPLAY=:99
           STATE_FILE=url.txt
+          proxy_flags=()
+          if [ "$REGION_TEST" = true ]; then
+            [ "$PROFILE_SOURCE_AVAILABLE" = true ] && [ "$APP_PROFILE_TEST" != true ] || exit 1
+            STATE_FILE=region-test-url.txt
+            env -u STATE_PAT -u BASIC_USER -u BASIC_PASS node region_proxy.mjs > /tmp/region-proxy.log 2>&1 &
+            sleep 2
+            proxy_url=http://127.0.0.1:29831
+            country=$(curl -fsS --max-time 18 --proxy "$proxy_url" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p')
+            [ "$country" = JP ] || { echo 'Japan relay verification failed'; exit 1; }
+            echo "Region relay: $country"
+            proxy_flags=(-http-proxy "$proxy_url")
+          fi
+          unset SAGEARC_REGION_RELAY
           if [ "$APP_PROFILE_TEST" = true ]; then
             [ "$PROFILE_SOURCE_AVAILABLE" = true ] || { echo 'An existing profile on main is required'; exit 1; }
             STATE_FILE=app-test-url.txt
@@ -101,7 +120,7 @@ jobs:
             env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 app_profile_test.py
           fi
           emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 8192 -cores 4 \
-            -gpu swiftshader_indirect -netdelay none -netspeed full \
+            -gpu swiftshader_indirect -netdelay none -netspeed full "${proxy_flags[@]}" \
             > /tmp/emu.log 2>&1 &
           EMULATOR_PID=$!
           wait_boot() { timeout 480 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 5; done'; }
@@ -114,7 +133,7 @@ jobs:
           adb shell wm size 540x960; adb shell wm density 240
           for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0; done
           adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard || true
-          if [ "$PROFILE_ENABLED" = true ]; then
+          if [ "$PROFILE_ENABLED" = true ] || [ "$REGION_TEST" = true ]; then
             env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 tiktok_profile.py apply
           fi
 

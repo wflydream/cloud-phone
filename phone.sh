@@ -25,7 +25,7 @@ fi
 
 latest_run() {
   gh run list -R "$REPO" --workflow cloud-phone.yml --limit 20 --json databaseId,status,displayTitle \
-    --jq "map(select(.displayTitle != \"cloud-phone app test\")) | $1"
+    --jq "map(select(.displayTitle != \"cloud-phone app test\" and .displayTitle != \"cloud-phone region test\")) | $1"
 }
 
 RID=""
