@@ -115,6 +115,8 @@ def cmd(name):
     if name in KEY_EVENTS:
         sh("input", "keyevent", KEY_EVENTS[name], checked=True)
     elif name in QUICK_ACTIONS:
+        if name == "settings":
+            sh("cmd", "statusbar", "collapse", checked=True)
         sh(*QUICK_ACTIONS[name], checked=True)
     elif name in ("rotl", "rotr"):
         rotate(-1 if name == "rotl" else 1)
