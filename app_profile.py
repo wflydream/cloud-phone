@@ -88,8 +88,15 @@ def restore_data(package, item):
         result = subprocess.run(["adb", "shell", "-T", "tar -xpf - -C /data"], stdin=source.stdout,
                                 capture_output=True, timeout=150)
         source.stdout.close()
-        if result.returncode or source.wait(timeout=20):
-            raise RuntimeError(f"Could not restore app data for {package}")
+        decompression = source.wait(timeout=20)
+        if result.returncode or decompression:
+            output = (result.stdout + result.stderr).decode(errors="replace").lower()
+            reasons = ("no space left", "permission denied", "operation not permitted", "file exists",
+                       "no such file", "read-only file system", "bad header", "short read", "empty archive",
+                       "unexpected eof", "device offline", "no devices", "input/output error", "not a directory")
+            detail = ", ".join(reason for reason in reasons if reason in output) or "no recognized tar error"
+            raise RuntimeError(f"Could not restore app data for {package} "
+                               f"(adb={result.returncode}, zstd={decompression}: {detail})")
     marker = f"/data/user/0/{package}/{APP_MARKER}"
     if shell("cat", marker) != "verified":
         raise RuntimeError(f"Restored app marker unavailable: {package}")
