@@ -65,10 +65,12 @@ while [ "$SECONDS" -lt "$end" ]; do
       if [ "$message" = "cloud-phone run $RID" ] ||
         { [ "$message" = url ] && [[ "$published" > "$started" ]]; }; then
         url=$(gh api -X GET "repos/$STATE/contents/url.txt" -f ref="$ref" --jq .content | base64 -d)
-        if [[ "$url" =~ ^https://[a-z0-9-]+\.trycloudflare\.com/panel\.html$ ]] &&
-          [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 7 "$url" || true)" = 401 ]; then
-          printf '%s\n' "$url"
-          exit 0
+        if [[ "$url" =~ ^https://[a-z0-9-]+\.trycloudflare\.com/panel\.html$ ]]; then
+          response=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 7 "$url" || true)
+          if [ "$response" = '401 ' ] || [ "$response" = "303 ${url%/panel.html}/login.html" ]; then
+            printf '%s\n' "$url"
+            exit 0
+          fi
         fi
       fi
     fi

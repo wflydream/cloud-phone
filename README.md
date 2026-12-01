@@ -87,7 +87,7 @@ GET /api/run?cmd=<shell 命令>           # runner 上执行（下载、adb inst
 ## 公开仓库下的保密
 
 - 公开仓库的 Actions 日志和 Summary **不出现隧道 URL**：只写进私有仓库 `wflydream/cloud-phone-state`（repo secret `STATE_PAT`）。
-- 面板与所有 API 走 nginx basic auth（repo secrets `BASIC_USER` / `BASIC_PASS`），无凭据一律 401。
+- 面板未登录时转到网页表单。使用仓库 Secrets `BASIC_USER` / `BASIC_PASS` 对应的账号密码，登录会话随本次云手机运行结束而失效。面板、API 和远程画面均受认证保护。已有脚本仍可主动发送 Basic 凭据。
 - 账号密码保存在本机 `.secrets/github/cloud-phone.json`，不提交进仓库。
 - 结论：只泄露 URL 进不去，需要账号密码；两者都泄露才等于拿到这台机。
 

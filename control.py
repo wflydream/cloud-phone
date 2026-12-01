@@ -1,11 +1,53 @@
 #!/usr/bin/env python3
 """云端安卓机控制面板后端：按钮 -> adb shell input，截图 -> /shots/。"""
+import base64
+import binascii
+import hashlib
+import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
+import sys
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+
+COOKIE_NAME = "cloud_phone_session"
+LOGIN_BODY_LIMIT = 4096
+
+
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password, salt, 600_000).hex()
+
+
+def init_auth(path):
+    user, password = os.environ["BASIC_USER"], os.environ["BASIC_PASS"]
+    if not user or not password:
+        raise SystemExit("Set BASIC_USER and BASIC_PASS in Actions secrets")
+    salt = secrets.token_bytes(32)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+        json.dump([user, salt.hex(), password_hash(password.encode(), salt)], file)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["init-auth"]:
+    init_auth(os.environ["PANEL_AUTH_FILE"])
+    sys.exit(0)
+
+AUTH_FILE = os.environ.get("PANEL_AUTH_FILE")
+AUTH = json.loads(Path(AUTH_FILE).read_text()) if AUTH_FILE else None
+SESSION = secrets.token_urlsafe(32)
+
+
+def valid_credentials(user, password):
+    if not AUTH:
+        return False
+    expected_user, salt, expected_password = AUTH
+    return secrets.compare_digest(user, expected_user.encode()) and secrets.compare_digest(
+        password_hash(password, bytes.fromhex(salt)), expected_password
+    )
+
 
 SHOTS = os.environ.get("SHOTS_DIR", "/opt/panel/shots")
 os.makedirs(SHOTS, exist_ok=True)
@@ -45,6 +87,49 @@ def cmd(name):
 
 
 class H(BaseHTTPRequestHandler):
+    def has_session(self):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE_NAME)
+        except CookieError:
+            return False
+        return cookie is not None and secrets.compare_digest(cookie.value.encode(), SESSION.encode())
+
+    def check_panel_auth(self):
+        auth = self.headers.get("Authorization", "")
+        authorized = False
+        if self.headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site"):
+            authorized = self.has_session()
+            # Allow existing clients to supply Basic credentials without challenging browsers.
+            if not authorized and auth.startswith("Basic ") and len(auth) <= LOGIN_BODY_LIMIT:
+                try:
+                    user, separator, password = base64.b64decode(auth[6:], validate=True).partition(b":")
+                    authorized = bool(separator) and valid_credentials(user, password)
+                except (ValueError, binascii.Error):
+                    pass
+        self.send_response(204 if authorized else 401)
+        self.end_headers()
+
+    def login(self):
+        if self.headers.get("Origin") != "https://" + self.headers.get("Host", ""):
+            return self.send_error(403)
+        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            return self.send_error(415)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= LOGIN_BODY_LIMIT:
+                return self.send_error(400)
+            fields = parse_qs(self.rfile.read(length).decode(), max_num_fields=2)
+        except ValueError:
+            return self.send_error(400)
+        user = fields.get("username", [""])[0]
+        password = fields.get("password", [""])[0]
+        authorized = valid_credentials(user.encode(), password.encode())
+        self.send_response(303)
+        self.send_header("Location", "/panel.html" if authorized else "/login.html?invalid=1")
+        if authorized:
+            self.send_header("Set-Cookie", f"{COOKIE_NAME}={SESSION}; Path=/; HttpOnly; Secure; SameSite=Strict")
+        self.end_headers()
+
     def _send(self, body, ctype="application/json"):
         b = body.encode() if isinstance(body, str) else body
         self.send_response(200)
@@ -56,7 +141,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
-        if u.path == "/api/profile":
+        if u.path == "/internal/auth":
+            self.check_panel_auth()
+        elif u.path == "/api/profile":
             if PROFILE_DIR is None:
                 self._send('{"enabled":false,"available":false}')
             elif (PROFILE_DIR / "ready").is_file():
@@ -109,7 +196,10 @@ class H(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/profile/save-and-stop":
+        path = urlparse(self.path).path
+        if path == "/api/login":
+            return self.login()
+        if path != "/api/profile/save-and-stop":
             return self.send_error(404)
         if self.headers.get("X-Cloud-Phone-Action") != "save-and-stop":
             return self.send_error(403)

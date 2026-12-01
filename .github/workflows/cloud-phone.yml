@@ -95,14 +95,15 @@ jobs:
 
           x11vnc -display :99 -forever -shared -nopw -rfbport 5900 -quiet -wait 2 -defer 0 > /tmp/x11vnc.log 2>&1 &
           websockify --web=/usr/share/novnc 6080 localhost:5900 > /tmp/websockify.log 2>&1 &
-          sudo cp panel.html /usr/share/novnc/panel.html
+          sudo cp panel.html login.html /usr/share/novnc/
+          export PANEL_AUTH_FILE="$RUNNER_TEMP/cloud-phone-auth.json"
+          python3 control.py init-auth
           env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 control.py > /tmp/control.log 2>&1 &
           CONTROL_PID=$!
-          printf '%s:%s\n' "$BASIC_USER" "$(openssl passwd -apr1 "$BASIC_PASS")" > /tmp/.htpasswd
-          chmod 644 /tmp/.htpasswd
           sudo nginx -c "$PWD/nginx.conf" -g 'daemon off;' > /tmp/nginx.log 2>&1 &
           sleep 3
-          curl -s -o /dev/null -w 'panel http=%{http_code}\n' http://127.0.0.1:8080/panel.html
+          panel_check=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8080/panel.html)
+          [ "$panel_check" = '303 http://127.0.0.1:8080/login.html' ] || { echo 'Panel authentication failed to start'; tail -10 /tmp/nginx.log; exit 1; }
           echo "panel $(ts)"
 
           curl -sL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
