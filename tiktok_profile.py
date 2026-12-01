@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Use an encrypted TikTok app profile and reinstall its exact APK runtime."""
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -11,7 +10,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from app_profile import APP_MARKER, adb, capture_data, get_apks, restore_data, shell
+from app_profile import APP_MARKER, adb, capture_data, get_apks, restore_data, sha256, shell
 from avd_profile import MAX_UNPACKED, ProfileError, Storage, fingerprint, read_config, restore as restore_legacy
 
 PACKAGE = "com.zhiliaoapp.musically"
@@ -23,11 +22,6 @@ APP_ARCHIVE = "app.tar.zst"
 APK_NAME = re.compile(r"[a-zA-Z0-9_.-]+\.apk")
 CHECKSUM = re.compile(r"[a-f0-9]{64}")
 APP_ROOTS = tuple(f"{root}/{PACKAGE}" for root in ("user/0", "user_de/0", "media/0/Android/data"))
-
-
-def sha256(path):
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def tag(manifest):

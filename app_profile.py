@@ -22,6 +22,11 @@ def shell(*args, **kwargs):
     return adb("shell", shlex.join(args), **kwargs).decode(errors="replace").strip()
 
 
+def sha256(path):
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest()
+
+
 
 def get_apks(package, work, *, required=True, skip_system=False):
     paths = [line.removeprefix("package:") for line in shell("pm", "path", package, check=False).splitlines()
@@ -63,13 +68,25 @@ def capture_data(package, work):
     adb("shell", "am", "force-stop", "--user", "0", package)
     marker = f"/data/user/0/{package}/{APP_MARKER}"
     shell("sh", "-c", f"echo verified > {shlex.quote(marker)}")
+    if shell("cat", marker) != "verified":
+        raise RuntimeError(f"Could not write the app capture marker for {package}")
     archive = work / f"{package}.tar.zst"
-    tar = shlex.join(["tar", "-C", "/data", *fields, "-cf", "-", *paths])
-    with subprocess.Popen(["adb", "exec-out", tar], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as source:
-        subprocess.run(["zstd", "-q", "-T2", "-3", "-o", str(archive)], stdin=source.stdout, check=True, timeout=180)
-        source.stdout.close()
-        if source.wait(timeout=20):
-            raise RuntimeError(f"Could not export app data for {package}")
+    remote = f"/data/local/tmp/cloud-phone-capture-{package}.tar"
+    tar = shlex.join(["tar", "-C", "/data", *fields, "-cf", remote, *paths])
+    try:
+        result = subprocess.run(["adb", "shell", "-T", "umask 077; " + tar],
+                                capture_output=True, timeout=180)
+        if result.returncode:
+            raise RuntimeError(f"Android tar could not finish exporting {package} (exit {result.returncode})")
+        expected = shell("sha256sum", remote).partition(" ")[0]
+        with TemporaryDirectory(dir=work) as directory:
+            raw = Path(directory) / "app.tar"
+            adb("pull", remote, str(raw), timeout=240)
+            if sha256(raw) != expected:
+                raise RuntimeError(f"Exported archive checksum mismatch for {package}")
+            subprocess.run(["zstd", "-q", "-T2", "-3", "-o", str(archive), str(raw)], check=True, timeout=180)
+    finally:
+        shell("rm", "-f", remote, marker, check=False)
     return archive, paths
 
 
@@ -118,8 +135,7 @@ def restore_data(package, item):
         with TemporaryDirectory(dir=archive.parent) as directory:
             raw = Path(directory) / "app.tar"
             portable_tar(archive, raw)
-            with raw.open("rb") as data:
-                expected = hashlib.file_digest(data, "sha256").hexdigest()
+            expected = sha256(raw)
             # The ADB file-transfer protocol preserves the binary tar across versions of adbd.
             adb("push", str(raw), remote, timeout=240)
         if shell("sha256sum", remote, check=False).partition(" ")[0] != expected:
