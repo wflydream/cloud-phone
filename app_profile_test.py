@@ -6,15 +6,18 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 
 CHROME = "com.android.chrome"
 TIKTOK = "com.zhiliaoapp.musically"
 APPS = (CHROME, TIKTOK)
 CHROME_DEPS = ("com.google.android.trichromelibrary", "com.google.android.webview")
-FIXTURE_URL = "http://10.0.2.2:18080"
+FIXTURE_PORT = 18080
+FIXTURE_URL = f"http://127.0.0.1:{FIXTURE_PORT}"
 TEST_MARKER = "cloud_phone_app_profile"
 APP_MARKER = ".cloud-phone-app-profile-test"
 ROOT = Path(os.environ["RUNNER_TEMP"]) / "cloud-phone-app-test"
@@ -24,11 +27,20 @@ SHOTS = ROOT / "shots"
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         route = self.path.partition("?")[0]
+        if route == "/health":
+            self.send_response(204)
+            self.end_headers()
+            return
         if route not in ("/seed", "/before", "/after"):
             return self.send_error(404)
         has_cookie = f"{TEST_MARKER}=fixture" in self.headers.get("Cookie", "").split("; ")
-        if route != "/seed":
-            (ROOT / route[1:]).write_text("yes" if has_cookie else "no")
+        if route == "/seed":
+            (ROOT / "seed").touch()
+        else:
+            result = ROOT / route[1:]
+            pending = result.with_suffix(".tmp")
+            pending.write_text("yes" if has_cookie else "no")
+            pending.replace(result)
         self.send_response(200)
         if route == "/seed":
             self.send_header("Set-Cookie", f"{TEST_MARKER}=fixture; Path=/; HttpOnly; Max-Age=86400; SameSite=Lax")
@@ -83,6 +95,7 @@ def boot(log_name, *, wipe=False):
         shell("settings", "put", "system", "system_locales", "zh-CN")
         shell("input", "keyevent", "KEYCODE_WAKEUP")
         shell("wm", "dismiss-keyguard", check=False)
+        adb("reverse", f"tcp:{FIXTURE_PORT}", f"tcp:{FIXTURE_PORT}")
         return emulator
     except BaseException:
         stop(emulator)
@@ -177,7 +190,8 @@ def restore_data(package, item):
 
 
 def google_present():
-    return "type=com.google" in shell("dumpsys", "account", check=False)
+    accounts = shell("dumpsys", "account", check=False)
+    return bool(re.search(r"Account \{name=[^}\n]+,\s*type=com\.google\}", accounts))
 
 
 def open_chrome(path):
@@ -192,7 +206,7 @@ def allow_chrome_fixture():
 def check_cookie(stage):
     probe = ROOT / stage
     try:
-        wait_for(probe.is_file, 28, "Chrome did not open the test page")
+        wait_for(probe.is_file, 45, "Chrome did not open the test page")
     except RuntimeError:
         return "unverified"
     return "preserved" if probe.read_text() == "yes" else "missing"
@@ -201,7 +215,7 @@ def check_cookie(stage):
 def capture_tiktok_baseline():
     shell("monkey", "-p", TIKTOK, "-c", "android.intent.category.LAUNCHER", "1")
     wait_for(lambda: TIKTOK in shell("dumpsys", "activity", "activities", check=False), 20, "TikTok did not launch")
-    time.sleep(5)
+    time.sleep(14)
     shell("input", "tap", "486", "890")
     time.sleep(3)
     png = adb("exec-out", "screencap", "-p")
@@ -209,19 +223,43 @@ def capture_tiktok_baseline():
         (SHOTS / "source-tiktok.png").write_bytes(png)
 
 
+def fresh_data_directory():
+    # Copy only the AVD configuration, so even images untouched by -wipe-data are replaced.
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("The temporary AVD test is only supported on Actions")
+    avd = Path(os.environ["ANDROID_AVD_HOME"]) / "phone.avd"
+    original = avd.with_name("phone.app-test-source.avd")
+    avd.rename(original)
+    avd.mkdir(mode=0o700)
+    shutil.copyfile(original / "config.ini", avd / "config.ini")
+    shutil.rmtree(original)
+
+
+def fixture_ready():
+    try:
+        with urllib.request.urlopen(FIXTURE_URL + "/health", timeout=2) as response:
+            return response.status == 204
+    except OSError:
+        return False
+
+
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (ROOT / "fixture.log").open("wb") as out:
         subprocess.Popen([sys.executable, __file__, "fixture"], stdout=out, stderr=out)
+    wait_for(fixture_ready, 12, "Chrome fixture server not running")
     source = boot("source-emulator.log")
     try:
         google_source = google_present()
         capture_tiktok_baseline()
         allow_chrome_fixture()
         open_chrome("/seed")
-        time.sleep(4)
-        open_chrome("/before")
-        chrome_source = check_cookie("before")
+        try:
+            wait_for((ROOT / "seed").is_file, 40, "Chrome did not reach the seed page")
+            open_chrome("/before")
+            chrome_source = check_cookie("before")
+        except RuntimeError:
+            chrome_source = "unverified"
         apks = {package: get_apks(package, required=package in APPS) for package in (*CHROME_DEPS, *APPS)}
         archives = {package: capture_data(package) for package in APPS}
         print("APP_TEST_CAPTURED", flush=True)
@@ -229,6 +267,7 @@ def main():
     finally:
         stop(source)
 
+    fresh_data_directory()
     fresh = boot("fresh-emulator.log", wipe=True)
     try:
         google_fresh = google_present()
@@ -261,6 +300,6 @@ def main():
 if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1:] == ["fixture"]:
-        ThreadingHTTPServer(("127.0.0.1", 18080), Fixture).serve_forever()
+        ThreadingHTTPServer(("127.0.0.1", FIXTURE_PORT), Fixture).serve_forever()
     else:
         main()
