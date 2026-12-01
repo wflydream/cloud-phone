@@ -121,14 +121,21 @@ jobs:
           chmod +x /tmp/cloudflared
           if [ -n "$tunnel_token_file" ]; then
             URL="https://$CLOUD_PHONE_HOSTNAME"
-            /tmp/cloudflared tunnel --no-autoupdate --protocol http2 run --token-file "$tunnel_token_file" > /tmp/tunnel.log 2>&1 &
+            /tmp/cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:20241 \
+              run --token-file "$tunnel_token_file" > /tmp/tunnel.log 2>&1 &
             TUNNEL_PID=$!
-            for i in $(seq 1 30); do
-              panel_check=$(curl -s --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' "$URL/panel.html" || true)
-              if [ "$panel_check" = "303 $URL/login.html" ] || ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
+            # The public Cloudflare edge can filter requests from the runner's IP.
+            for i in $(seq 1 45); do
+              connector_status=$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:20241/ready || true)
+              if [ "$connector_status" = 200 ] || ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
               sleep 2
             done
-            [ "$panel_check" = "303 $URL/login.html" ] || { echo 'Fixed panel tunnel did not become ready'; exit 1; }
+            if [ "$connector_status" != 200 ]; then
+              echo "Fixed panel connector not ready (HTTP $connector_status)"
+              grep -E ' (ERR|WRN) ' /tmp/tunnel.log | tail -10 || true
+              exit 1
+            fi
+            curl -s --max-time 8 -o /dev/null -w 'Fixed panel edge from runner HTTP %{http_code}\n' "$URL/panel.html" || true
           else
             URL=""
             for attempt in 1 2 3; do
