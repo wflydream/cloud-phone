@@ -61,8 +61,14 @@ while [ "$SECONDS" -lt "$end" ]; do
   fi
   started=$(printf '%s' "$run" | jq -r '.startedAt // ""')
   if [ "$status" = in_progress ] && [ -n "$started" ]; then
-    row=$(gh api -X GET "repos/$STATE/commits" -f path=url.txt -F per_page=1 \
-      --jq '.[0] | [.sha,.commit.committer.date,.commit.message] | @tsv')
+    # Publishing the same fixed URL creates a commit without changing url.txt.
+    rows=$(gh api -X GET "repos/$STATE/commits" -F per_page=20 \
+      --jq '.[] | [.sha,.commit.committer.date,.commit.message] | @tsv')
+    row=$(printf '%s\n' "$rows" | awk -F '\t' -v marker="cloud-phone run $RID" '
+      $3 == marker { print; found = 1; exit }
+      $3 == "url" && legacy == "" { legacy = $0 }
+      END { if (!found && legacy != "") print legacy }
+    ')
     if [ -n "$row" ]; then
       IFS=$'\t' read -r ref published message <<< "$row"
       # 兼容仍在运行的旧版：其私有状态提交仅标记为 url。
