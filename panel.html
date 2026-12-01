@@ -1,46 +1,230 @@
 <!doctype html>
+<html lang="zh-CN">
 <meta charset="utf-8">
-<title>cloud phone</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>云手机</title>
 <style>
-  html,body{margin:0;height:100%;background:#111;color:#ddd;font:13px system-ui}
-  .wrap{display:flex;height:100%}
-  .bar{width:104px;padding:8px 6px;display:flex;flex-direction:column;gap:6px;background:#1b1b1b;overflow:auto}
-  button{background:#2a2a2a;color:#ddd;border:1px solid #3a3a3a;border-radius:6px;padding:8px 4px;font-size:13px;cursor:pointer}
-  button:active{background:#3a5}
-  iframe{flex:1;border:0}
-  a{color:#8cf}
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: #e5e5e5; font: 14px system-ui, sans-serif; color-scheme: dark; }
+  .wrap { display: flex; height: 100%; height: 100dvh; }
+  .bar { flex: 0 0 192px; padding: 12px; background: #1b1b1b; overflow: auto; }
+  .group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 0 0 12px; }
+  .group h2 { grid-column: 1 / -1; margin: 0 0 2px; color: #b9b9b9; font-size: 12px; font-weight: 500; }
+  button, .link { padding: 7px 5px; background: #292929; color: #eee; border: 1px solid #414141;
+                  border-radius: 6px; font: inherit; text-align: center; cursor: pointer; }
+  button:hover, .link:hover { background: #353535; }
+  button:focus-visible, .link:focus-visible, textarea:focus-visible { outline: 2px solid #a7c8ff; outline-offset: 2px; }
+  button:disabled { opacity: .6; cursor: wait; }
+  button[aria-pressed="true"] { background: #213c59; border-color: #709cc8; }
+  button[hidden], a[hidden] { display: none; }
+  .link { text-decoration: none; }
+  .wide { grid-column: 1 / -1; }
+  .status { display: block; font-size: 12px; }
+  .status:empty { display: none; }
+  #saveStop { border-color: #706046; background: #3d3325; }
+  .stage { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; background: #000; }
+  iframe { position: absolute; top: 50%; left: 50%; width: 100%; height: 100%; border: 0; transform: translate(-50%, -50%); }
+  dialog { width: min(430px, calc(100% - 24px)); padding: 16px; border: 1px solid #444;
+           border-radius: 10px; background: #202020; }
+  dialog::backdrop { background: #0009; }
+  dialog label { display: block; margin-bottom: 8px; font-weight: 600; }
+  textarea { display: block; width: 100%; min-height: 108px; padding: 8px; border: 1px solid #626262;
+             border-radius: 6px; background: #111; color: inherit; font: inherit; resize: vertical; }
+  .dialog-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 10px; }
+  @media (max-width: 640px) {
+    .wrap { flex-direction: column; }
+    .bar { flex: 0 0 auto; width: 100%; max-height: 42dvh; display: grid;
+           grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+    .group { margin: 0; align-content: start; }
+    .bar > .status { grid-column: 1 / -1; }
+  }
 </style>
 <div class="wrap">
-  <div class="bar">
-    <button data-c="back">← 返回</button>
-    <button data-c="home">⌂ 桌面</button>
-    <button data-c="recents">▢ 任务</button>
-    <button data-c="rotl">↺ 左转</button>
-    <button data-c="rotr">↻ 右转</button>
-    <button data-c="volup">🔊 +</button>
-    <button data-c="voldown">🔉 −</button>
-    <button data-c="power">⏻ 电源</button>
-    <button id="shot">📷 截图</button>
-    <button data-app="com.android.chrome">🌐 Chrome</button>
-    <button data-app="com.google.android.youtube">▶ YouTube</button>
-    <button data-app="com.zhiliaoapp.musically">♪ TikTok</button>
-    <button data-open="https://www.tiktok.com/">🎬 TikTok 网页版</button>
-    <button id="saveStop" hidden>保存并关机</button>
-    <span id="saveStatus" role="status"></span>
-    <a id="shotlink" target="_blank" style="display:none">看截图</a>
+  <aside class="bar" aria-label="云手机快捷按钮">
+    <section class="group" aria-label="导航">
+      <h2>导航</h2>
+      <button data-c="back">返回</button>
+      <button data-c="home">桌面</button>
+      <button data-c="recents">最近任务</button>
+      <button data-c="settings">系统设置</button>
+      <button data-c="notifications">通知栏</button>
+      <button data-c="quick-settings">快捷设置</button>
+    </section>
+    <section class="group" aria-label="画面和输入">
+      <h2>画面和输入</h2>
+      <button id="zoom" aria-pressed="false">放大画面</button>
+      <button id="fullscreen" aria-pressed="false">全屏</button>
+      <button data-c="rotl">左旋转</button>
+      <button data-c="rotr">右旋转</button>
+      <button id="shot">截屏</button>
+      <button id="pasteOpen">粘贴文本</button>
+      <a class="link wide" id="shotlink" download="cloud-phone.png" hidden>下载截图</a>
+    </section>
+    <section class="group" aria-label="设备">
+      <h2>设备</h2>
+      <button data-c="volup">音量 +</button>
+      <button data-c="voldown">音量 −</button>
+      <button data-c="mute">静音切换</button>
+      <button data-c="wake">亮屏</button>
+      <button data-c="lock">息屏</button>
+    </section>
+    <section class="group" aria-label="应用">
+      <h2>应用</h2>
+      <button data-app="com.zhiliaoapp.musically">TikTok</button>
+      <button data-open="https://www.tiktok.com/">TikTok 网页</button>
+      <button data-app="com.android.chrome">Chrome</button>
+      <button data-app="com.google.android.youtube">YouTube</button>
+    </section>
+    <section class="group" aria-label="存档">
+      <button class="wide" id="saveStop" hidden>保存并关机</button>
+      <span class="status wide" id="saveStatus" role="status"></span>
+    </section>
+    <output class="status" id="actionStatus" aria-live="polite"></output>
+  </aside>
+  <div class="stage" id="stage">
+    <iframe id="vnc" title="云手机画面" src="/vnc.html?autoconnect=true&resize=scale&reconnect=true&compression=1&quality=6"></iframe>
   </div>
-  <iframe id="vnc" src="/vnc.html?autoconnect=true&resize=scale&reconnect=true&compression=1&quality=6"></iframe>
 </div>
+<dialog id="pasteDialog">
+  <form id="pasteForm">
+    <label for="clipboardText">粘贴到手机</label>
+    <textarea id="clipboardText" aria-describedby="pasteHint" placeholder="先在手机上点选输入框，再粘贴文本到这里" required></textarea>
+    <p class="status" id="pasteHint" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" id="pasteCancel">取消</button>
+      <button type="button" id="readClipboard">读取本机剪贴板</button>
+      <button type="submit" id="pasteSend">发送到手机</button>
+    </div>
+  </form>
+</dialog>
 <script>
-for (const b of document.querySelectorAll('button[data-c]')) {
-  b.onclick = () => fetch('/api/cmd?c=' + b.dataset.c);
+const actionStatus = document.getElementById('actionStatus');
+const stage = document.getElementById('stage');
+const frame = document.getElementById('vnc');
+const zoom = document.getElementById('zoom');
+const fullscreen = document.getElementById('fullscreen');
+const shotlink = document.getElementById('shotlink');
+const pasteDialog = document.getElementById('pasteDialog');
+const clipboardText = document.getElementById('clipboardText');
+const pasteHint = document.getElementById('pasteHint');
+const pasteSend = document.getElementById('pasteSend');
+let zoomed = localStorage.getItem('cloud-phone-zoom') === 'true';
+
+async function request(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error('Device operation failed');
+  const result = await response.json();
+  if (result.r !== 'ok') throw new Error('Device operation failed');
+  return result;
 }
-for (const b of document.querySelectorAll('button[data-open]')) {
-  b.onclick = () => fetch('/api/open?url=' + encodeURIComponent(b.dataset.open));
+
+async function run(button, operation, success) {
+  button.disabled = true;
+  actionStatus.textContent = '';
+  try {
+    await operation();
+    actionStatus.textContent = success || '已发送' + button.textContent;
+  } catch {
+    actionStatus.textContent = button.textContent + '失败，请重试。';
+  } finally {
+    button.disabled = false;
+  }
 }
-for (const b of document.querySelectorAll('button[data-app]')) {
-  b.onclick = () => fetch('/api/app?pkg=' + b.dataset.app);
+
+for (const button of document.querySelectorAll('[data-c], [data-app], [data-open]')) {
+  const { c, app, open } = button.dataset;
+  const url = c ? '/api/cmd?c=' + encodeURIComponent(c)
+    : app ? '/api/app?pkg=' + encodeURIComponent(app)
+    : '/api/open?url=' + encodeURIComponent(open);
+  button.onclick = () => run(button, () => request(url));
 }
+
+function resizeFrame() {
+  if (!zoomed) {
+    frame.style.removeProperty('width');
+    frame.style.removeProperty('height');
+    return;
+  }
+  // The centered scrcpy window fits in a 560px square in either orientation.
+  const scale = Math.max(0.1, Math.min((stage.clientWidth - 16) / 560, (stage.clientHeight - 16) / 560));
+  frame.style.width = Math.round(1000 * scale) + 'px';
+  frame.style.height = Math.round(900 * scale) + 'px';
+}
+
+function showZoomMode() {
+  zoom.textContent = zoomed ? '适应窗口' : '放大画面';
+  zoom.setAttribute('aria-pressed', String(zoomed));
+  resizeFrame();
+}
+
+zoom.onclick = () => {
+  zoomed = !zoomed;
+  localStorage.setItem('cloud-phone-zoom', String(zoomed));
+  showZoomMode();
+};
+new ResizeObserver(resizeFrame).observe(stage);
+showZoomMode();
+
+fullscreen.onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    actionStatus.textContent = '当前浏览器未能进入全屏。';
+  }
+};
+document.addEventListener('fullscreenchange', () => {
+  const active = Boolean(document.fullscreenElement);
+  fullscreen.textContent = active ? '退出全屏' : '全屏';
+  fullscreen.setAttribute('aria-pressed', String(active));
+});
+
+document.getElementById('shot').onclick = event => run(event.currentTarget, async () => {
+  shotlink.hidden = true;
+  const result = await request('/api/shot');
+  shotlink.href = result.url;
+  shotlink.hidden = false;
+}, '截图已就绪。');
+
+document.getElementById('pasteOpen').onclick = () => pasteDialog.showModal();
+document.getElementById('pasteCancel').onclick = () => pasteDialog.close();
+document.getElementById('readClipboard').onclick = async () => {
+  try {
+    clipboardText.value = await navigator.clipboard.readText();
+    clipboardText.focus();
+  } catch {
+    pasteHint.textContent = '请用 Ctrl+V 或 ⌘V 粘贴到上方文本框。';
+    clipboardText.focus();
+  }
+};
+pasteDialog.addEventListener('close', () => {
+  clipboardText.value = '';
+  pasteHint.textContent = '';
+});
+document.getElementById('pasteForm').onsubmit = async event => {
+  event.preventDefault();
+  const body = JSON.stringify({ text: clipboardText.value });
+  if (new TextEncoder().encode(body).byteLength > 16384) {
+    pasteHint.textContent = '文本过长，请拆分后发送。';
+    return;
+  }
+  pasteSend.disabled = true;
+  pasteHint.textContent = '正在发送…';
+  try {
+    await request('/api/clipboard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Cloud-Phone-Action': 'paste-text' },
+      body,
+    });
+    pasteDialog.close();
+    actionStatus.textContent = '已发送到手机，请检查输入框。';
+  } catch {
+    pasteHint.textContent = '发送失败，请确认手机已连接后重试。';
+  } finally {
+    pasteSend.disabled = false;
+  }
+};
+
 const saveStop = document.getElementById('saveStop');
 const saveStatus = document.getElementById('saveStatus');
 async function checkProfile() {
@@ -51,7 +235,7 @@ async function checkProfile() {
       if (profile.available) saveStop.hidden = false;
       if (!profile.enabled || profile.available) return;
     }
-    if (response.status === 404) return;
+    if (response.status === 404 || response.status === 401) return;
   } catch {
     // The panel can come up before the device is ready.
   }
@@ -64,7 +248,7 @@ saveStop.onclick = async () => {
   try {
     const response = await fetch('/api/profile/save-and-stop', {
       method: 'POST',
-      headers: { 'X-Cloud-Phone-Action': 'save-and-stop' }
+      headers: { 'X-Cloud-Phone-Action': 'save-and-stop' },
     });
     if (!response.ok) throw new Error();
     saveStatus.textContent = '已请求保存。请到 Actions 核对保存结果。';
@@ -73,10 +257,5 @@ saveStop.onclick = async () => {
     saveStop.disabled = false;
   }
 };
-document.getElementById('shot').onclick = async () => {
-  const r = await (await fetch('/api/shot')).json();
-  const a = document.getElementById('shotlink');
-  a.href = r.url; a.style.display = 'block'; a.textContent = '看截图';
-  window.open(r.url, '_blank');
-};
 </script>
+</html>

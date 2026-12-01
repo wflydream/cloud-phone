@@ -9,6 +9,8 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,7 @@ from urllib.parse import urlparse, parse_qs
 
 COOKIE_NAME = "cloud_phone_session"
 LOGIN_BODY_LIMIT = 4096
+CLIPBOARD_BODY_LIMIT = 16384
 
 
 def password_hash(password, salt):
@@ -54,33 +57,69 @@ os.makedirs(SHOTS, exist_ok=True)
 
 ADB = ["adb", "shell"]
 PROFILE_DIR = Path(os.environ["PROFILE_CONTROL_DIR"]) if os.environ.get("PROFILE_CONTROL_DIR") else None
+PASTE_LOCK = threading.Lock()
+KEY_EVENTS = {
+    "back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "recents": "KEYCODE_APP_SWITCH",
+    "power": "KEYCODE_POWER", "screenoff": "KEYCODE_POWER",
+    "lock": "KEYCODE_SLEEP", "wake": "KEYCODE_WAKEUP",
+    "volup": "KEYCODE_VOLUME_UP", "voldown": "KEYCODE_VOLUME_DOWN", "mute": "KEYCODE_VOLUME_MUTE",
+}
+QUICK_ACTIONS = {
+    "notifications": ("cmd", "statusbar", "expand-notifications"),
+    "quick-settings": ("cmd", "statusbar", "expand-settings"),
+    "settings": ("am", "start", "-a", "android.settings.SETTINGS"),
+}
 
 
-def sh(*args, timeout=15):
+def sh(*args, timeout=15, checked=False):
     try:
-        return subprocess.run(ADB + list(args), capture_output=True, timeout=timeout).stdout.decode(errors="replace")
-    except Exception as e:  # adb 短暂不可用不应让面板崩溃
+        return subprocess.run(ADB + list(args), capture_output=True, timeout=timeout,
+                              check=checked).stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError) as e:
+        if checked:
+            raise
         return f"ERR {e}"
 
 
 def rotate(step):
-    cur = sh("settings", "get", "system", "user_rotation").strip()
+    cur = sh("settings", "get", "system", "user_rotation", checked=True).strip()
     cur = int(cur) if cur.isdigit() else 0
-    sh("settings", "put", "system", "accelerometer_rotation", "0")
-    sh("settings", "put", "system", "user_rotation", str((cur + step) % 4))
+    sh("settings", "put", "system", "accelerometer_rotation", "0", checked=True)
+    sh("settings", "put", "system", "user_rotation", str((cur + step) % 4), checked=True)
+
+
+def screenshot():
+    png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, check=True, timeout=20).stdout
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid device screenshot")
+    with tempfile.NamedTemporaryFile(dir=SHOTS, suffix=".png", delete=False) as file:
+        path = Path(file.name)
+        try:
+            file.write(png)
+            file.close()
+            path.replace(Path(SHOTS) / "latest.png")
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def paste_text(text):
+    with PASTE_LOCK:
+        subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=text.encode(),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=5)
+        subprocess.run(["xdotool", "search", "--onlyvisible", "--limit", "1", "--name", "^phone$",
+                        "windowfocus", "--sync", "%1", "key", "--clearmodifiers", "Alt_L+v"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=5)
 
 
 def cmd(name):
-    if name in ("back", "home", "recents", "power", "wake", "volup", "voldown"):
-        key = {"back": 4, "home": 3, "recents": 187, "power": 26, "wake": 224, "volup": 24, "voldown": 25}[name]
-        sh("input", "keyevent", str(key))
+    if name in KEY_EVENTS:
+        sh("input", "keyevent", KEY_EVENTS[name], checked=True)
+    elif name in QUICK_ACTIONS:
+        sh(*QUICK_ACTIONS[name], checked=True)
     elif name in ("rotl", "rotr"):
         rotate(-1 if name == "rotl" else 1)
     elif name == "shot":
-        png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=20).stdout
-        open(os.path.join(SHOTS, "latest.png"), "wb").write(png)
-    elif name == "screenoff":
-        sh("input", "keyevent", "26")
+        screenshot()
     else:
         return f"unknown {name}"
     return "ok"
@@ -139,6 +178,30 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def paste(self):
+        if self.headers.get("X-Cloud-Phone-Action") != "paste-text":
+            return self.send_error(403)
+        if self.headers.get_content_type() != "application/json":
+            return self.send_error(415)
+        if PROFILE_DIR and (PROFILE_DIR / "save").exists():
+            return self.send_error(409, "Profile shutdown requested")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= CLIPBOARD_BODY_LIMIT:
+                return self.send_error(400)
+            data = json.loads(self.rfile.read(length))
+            text = data.get("text") if isinstance(data, dict) else None
+            if not isinstance(text, str) or not text or "\0" in text:
+                return self.send_error(400)
+            text.encode()
+        except ValueError:
+            return self.send_error(400)
+        try:
+            paste_text(text)
+        except (OSError, subprocess.SubprocessError):
+            return self.send_error(502, "Device clipboard unavailable")
+        self._send('{"r":"ok"}')
+
     def do_GET(self):
         u = urlparse(self.path)
         if u.path == "/internal/auth":
@@ -154,7 +217,10 @@ class H(BaseHTTPRequestHandler):
             self.send_error(409, "Profile shutdown requested")
         elif u.path == "/api/cmd":
             c = (parse_qs(u.query).get("c") or [""])[0]
-            self._send('{"r":"%s"}' % cmd(c))
+            try:
+                self._send(json.dumps({"r": cmd(c)}))
+            except (OSError, subprocess.SubprocessError, ValueError):
+                self.send_error(502, "Device operation failed")
         elif u.path.startswith("/shots/"):
             f = os.path.join(SHOTS, os.path.basename(u.path))
             if os.path.exists(f):
@@ -167,7 +233,10 @@ class H(BaseHTTPRequestHandler):
             self._send(out or "(no output)", "text/plain")
         elif u.path == "/api/app":
             pkg = (parse_qs(u.query).get("pkg") or [""])[0]
-            sh("monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1")
+            try:
+                sh("monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", checked=True)
+            except (OSError, subprocess.SubprocessError):
+                return self.send_error(502, "App unavailable")
             self._send('{"r":"ok"}')
         elif u.path == "/api/run":
             if PROFILE_DIR is not None:
@@ -177,7 +246,10 @@ class H(BaseHTTPRequestHandler):
             self._send((r.stdout + r.stderr).decode(errors="replace")[-4000:] or "(no output)", "text/plain")
         elif u.path == "/api/open":
             url = (parse_qs(u.query).get("url") or [""])[0]
-            sh("am", "start", "-a", "android.intent.action.VIEW", "-d", url, "-p", "com.android.chrome")
+            try:
+                sh("am", "start", "-a", "android.intent.action.VIEW", "-d", url, "-p", "com.android.chrome", checked=True)
+            except (OSError, subprocess.SubprocessError):
+                return self.send_error(502, "Browser unavailable")
             self._send('{"r":"ok"}')
         elif u.path == "/api/tap":
             q = parse_qs(u.query)
@@ -190,7 +262,10 @@ class H(BaseHTTPRequestHandler):
             sh("input", "swipe", *map(str, a), "300")
             self._send('{"r":"ok"}')
         elif u.path == "/api/shot":
-            cmd("shot")
+            try:
+                screenshot()
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return self.send_error(502, "Screenshot unavailable")
             self._send('{"r":"ok","url":"/shots/latest.png?%d"}' % time.time())
         else:
             self.send_error(404)
@@ -199,6 +274,8 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/login":
             return self.login()
+        if path == "/api/clipboard":
+            return self.paste()
         if path != "/api/profile/save-and-stop":
             return self.send_error(404)
         if self.headers.get("X-Cloud-Phone-Action") != "save-and-stop":
