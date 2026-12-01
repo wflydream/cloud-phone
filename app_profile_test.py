@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Test app-only restore using one disposable Actions runner."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -8,49 +7,15 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import time
-import urllib.request
 
 CHROME = "com.android.chrome"
 TIKTOK = "com.zhiliaoapp.musically"
 APPS = (CHROME, TIKTOK)
 CHROME_DEPS = ("com.google.android.trichromelibrary", "com.google.android.webview")
-FIXTURE_PORT = 18080
-FIXTURE_URL = f"http://127.0.0.1:{FIXTURE_PORT}"
-TEST_MARKER = "cloud_phone_app_profile"
 APP_MARKER = ".cloud-phone-app-profile-test"
 ROOT = Path(os.environ["RUNNER_TEMP"]) / "cloud-phone-app-test"
 SHOTS = ROOT / "shots"
-
-
-class Fixture(BaseHTTPRequestHandler):
-    def do_GET(self):
-        route = self.path.partition("?")[0]
-        if route == "/health":
-            self.send_response(204)
-            self.end_headers()
-            return
-        if route not in ("/seed", "/before", "/after"):
-            return self.send_error(404)
-        has_cookie = f"{TEST_MARKER}=fixture" in self.headers.get("Cookie", "").split("; ")
-        if route == "/seed":
-            (ROOT / "seed").touch()
-        else:
-            result = ROOT / route[1:]
-            pending = result.with_suffix(".tmp")
-            pending.write_text("yes" if has_cookie else "no")
-            pending.replace(result)
-        self.send_response(200)
-        if route == "/seed":
-            self.send_header("Set-Cookie", f"{TEST_MARKER}=fixture; Path=/; HttpOnly; Max-Age=86400; SameSite=Lax")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(b"Chrome test: signed in" if has_cookie or route == "/seed" else b"Chrome test: signed out")
-
-    def log_message(self, *args):
-        pass
 
 
 def adb(*args, timeout=45, check=True):
@@ -95,7 +60,6 @@ def boot(log_name, *, wipe=False):
         shell("settings", "put", "system", "system_locales", "zh-CN")
         shell("input", "keyevent", "KEYCODE_WAKEUP")
         shell("wm", "dismiss-keyguard", check=False)
-        adb("reverse", f"tcp:{FIXTURE_PORT}", f"tcp:{FIXTURE_PORT}")
         return emulator
     except BaseException:
         stop(emulator)
@@ -194,22 +158,22 @@ def google_present():
     return bool(re.search(r"Account \{name=[^}\n]+,\s*type=com\.google\}", accounts))
 
 
-def open_chrome(path):
-    shell("am", "start", "-a", "android.intent.action.VIEW", "-d", FIXTURE_URL + path, "-p", CHROME)
-
-
-def allow_chrome_fixture():
+def chrome_probe(mode):
     # Skip first-run prompts in the disposable instances without signing in to Chrome.
     shell("sh", "-c", "printf '%s' 'chrome --disable-fre --no-default-browser-check' > /data/local/tmp/chrome-command-line")
-
-
-def check_cookie(stage):
-    probe = ROOT / stage
+    shell("monkey", "-p", CHROME, "-c", "android.intent.category.LAUNCHER", "1")
+    adb("forward", "tcp:9222", "localabstract:chrome_devtools_remote")
     try:
-        wait_for(probe.is_file, 45, "Chrome did not open the test page")
-    except RuntimeError:
-        return "unverified"
-    return "preserved" if probe.read_text() == "yes" else "missing"
+        probe = Path(__file__).with_name("app_profile_chrome_probe.mjs")
+        result = subprocess.run(["node", str(probe), mode], capture_output=True, timeout=60, text=True)
+        verdict = result.stdout.strip()
+        if result.returncode or verdict not in ("preserved", "missing"):
+            first_error = next((line.strip() for line in result.stderr.splitlines() if line.startswith("Error: ")), "")
+            print(f"APP_TEST_CHROME_PROBE_FAILED {mode} {first_error}", flush=True)
+            return "unverified"
+        return verdict
+    finally:
+        adb("forward", "--remove", "tcp:9222", check=False)
 
 
 def capture_tiktok_baseline():
@@ -235,32 +199,17 @@ def fresh_data_directory():
     shutil.rmtree(original)
 
 
-def fixture_ready():
-    try:
-        with urllib.request.urlopen(FIXTURE_URL + "/health", timeout=2) as response:
-            return response.status == 204
-    except OSError:
-        return False
-
-
 def main():
     SHOTS.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (ROOT / "fixture.log").open("wb") as out:
-        subprocess.Popen([sys.executable, __file__, "fixture"], stdout=out, stderr=out)
-    wait_for(fixture_ready, 12, "Chrome fixture server not running")
     source = boot("source-emulator.log")
     try:
         google_source = google_present()
+        chrome_source = chrome_probe("seed")
+        chrome_seeded_at = time.monotonic()
         capture_tiktok_baseline()
-        allow_chrome_fixture()
-        open_chrome("/seed")
-        try:
-            wait_for((ROOT / "seed").is_file, 40, "Chrome did not reach the seed page")
-            open_chrome("/before")
-            chrome_source = check_cookie("before")
-        except RuntimeError:
-            chrome_source = "unverified"
         apks = {package: get_apks(package, required=package in APPS) for package in (*CHROME_DEPS, *APPS)}
+        if chrome_source == "preserved":
+            time.sleep(max(0, chrome_seeded_at + 40 - time.monotonic()))
         archives = {package: capture_data(package) for package in APPS}
         print("APP_TEST_CAPTURED", flush=True)
         shell("sync")
@@ -279,9 +228,7 @@ def main():
             adb(method, "-r", *(str(file) for file in files), timeout=220)
         for package, item in archives.items():
             restore_data(package, item)
-        allow_chrome_fixture()
-        open_chrome("/after")
-        chrome_fresh = check_cookie("after")
+        chrome_fresh = chrome_probe("verify")
         report = {
             "chrome_before": chrome_source,
             "chrome_restored": chrome_fresh if chrome_source == "preserved" else "unverified",
@@ -299,7 +246,4 @@ def main():
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if sys.argv[1:] == ["fixture"]:
-        ThreadingHTTPServer(("127.0.0.1", FIXTURE_PORT), Fixture).serve_forever()
-    else:
-        main()
+    main()
