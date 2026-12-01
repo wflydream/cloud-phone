@@ -11,7 +11,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from app_profile import adb, capture_data, get_apks, restore_data, shell
+from app_profile import APP_MARKER, adb, capture_data, get_apks, restore_data, shell
 from avd_profile import MAX_UNPACKED, ProfileError, Storage, fingerprint, read_config, restore as restore_legacy
 
 PACKAGE = "com.zhiliaoapp.musically"
@@ -114,6 +114,8 @@ def in_app(path, roots):
 
 def check_app_archive(archive, roots):
     total = 0
+    marker = f"{APP_ROOTS[0]}/{APP_MARKER}"
+    found = False
     with subprocess.Popen(["zstd", "-q", "-dc", str(archive)], stdout=subprocess.PIPE) as process:
         with tarfile.open(fileobj=process.stdout, mode="r|") as stream:
             for item in stream:
@@ -128,10 +130,14 @@ def check_app_archive(archive, roots):
                         raise ProfileError("TikTok profile contains an external link")
                 elif not (item.isfile() or item.isdir()):
                     raise ProfileError("Unexpected file type in TikTok profile")
+                if str(PurePosixPath(item.name)) == marker and item.isfile() and item.size == 9:
+                    found = stream.extractfile(item).read() == b"verified\n"
         while process.stdout.read(65536):
             pass
         if process.wait(timeout=30):
             raise ProfileError("TikTok profile decompression failed")
+    if not found:
+        raise ProfileError("TikTok app archive is missing its restore marker")
 
 
 def read_manifest(work):

@@ -83,7 +83,7 @@ def portable_tar(archive, destination):
         ):
             for entry in original:
                 item = tarfile.TarInfo(entry.name)
-                item.type = entry.type
+                item.type = tarfile.REGTYPE if entry.isfile() else entry.type
                 item.linkname = entry.linkname
                 item.mode = entry.mode & 0o777
                 item.mtime = max(0, min(int(entry.mtime), 0o77777777777))
@@ -113,6 +113,7 @@ def restore_data(package, item):
     if primary is None:
         raise RuntimeError(f"Fresh package data directory unavailable: {package}")
     remote = f"/data/local/tmp/cloud-phone-{package}.tar"
+    marker = f"/data/user/0/{package}/{APP_MARKER}"
     try:
         with TemporaryDirectory(dir=archive.parent) as directory:
             raw = Path(directory) / "app.tar"
@@ -121,8 +122,9 @@ def restore_data(package, item):
                 expected = hashlib.file_digest(data, "sha256").hexdigest()
             # The ADB file-transfer protocol preserves the binary tar across versions of adbd.
             adb("push", str(raw), remote, timeout=240)
-        if shell("sha256sum", remote).partition(" ")[0] != expected:
+        if shell("sha256sum", remote, check=False).partition(" ")[0] != expected:
             raise RuntimeError(f"Transferred archive checksum mismatch for {package}")
+        print("APP_PROFILE_TRANSFER_VERIFIED", flush=True)
         result = subprocess.run(["adb", "shell", "-T", shlex.join(["tar", "-xpf", remote, "-C", "/data"])],
                                 capture_output=True, timeout=180)
         if result.returncode:
@@ -132,13 +134,19 @@ def restore_data(package, item):
                        "unexpected eof", "device offline", "no devices", "input/output error", "not a directory")
             detail = ", ".join(reason for reason in reasons if reason in output) or "no recognized tar error"
             raise RuntimeError(f"Could not extract the verified app archive for {package}: {detail}")
+        print("APP_PROFILE_EXTRACTED", flush=True)
     finally:
         shell("rm", "-f", remote, check=False)
-    marker = f"/data/user/0/{package}/{APP_MARKER}"
-    if shell("cat", marker) != "verified":
-        raise RuntimeError(f"Restored app marker unavailable: {package}")
-    shell("rm", "-f", marker)
     for path in paths:
         if not path.startswith("media/"):
-            shell("chown", "-hR", owners.get(path, primary), f"/data/{path}")
-            shell("restorecon", "-RF", f"/data/{path}")
+            try:
+                shell("chown", "-hR", owners.get(path, primary), f"/data/{path}")
+            except RuntimeError as error:
+                raise RuntimeError(f"Could not assign Android ownership for {path}") from error
+            try:
+                shell("restorecon", "-RF", f"/data/{path}")
+            except RuntimeError as error:
+                raise RuntimeError(f"Could not restore SELinux labels for {path}") from error
+    if shell("cat", marker, check=False) != "verified":
+        raise RuntimeError(f"Restored app marker unavailable: {package}")
+    shell("rm", "-f", marker, check=False)
