@@ -42,17 +42,17 @@ gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 
 在 Cloudflare 创建专用的远程管理隧道，将固定域名指向该隧道，并把源站设为 `http://127.0.0.1:8080`。在 GitHub 仓库 Variables 配置 `CLOUD_PHONE_HOSTNAME`（只填域名），在 Secrets 配置 `CLOUD_PHONE_TUNNEL_TOKEN`。存档版启动后使用 `https://<固定域名>/panel.html`，手机关机后域名保留，面板随实例离线。临时版仍各自使用 Quick Tunnel。
 
-## 跨任务保留 Android 数据
+## 跨任务保留 TikTok 数据
 
 给 GitHub 仓库配置 `CLOUD_PHONE_PROFILE_CONFIG`。它应是一份 JSON，字段为 `endpoint`、`bucket`、`access_key`、`secret_key` 和 `age_identity`。使用专用私有 R2 桶及只对该桶有读写权限的密钥。AGE 私钥使用 `age-keygen` 生成，整份配置只写入 Actions Secrets。
 
 默认从 `main` 手动启动时会尝试恢复。未配置 Secret 时仍可启动临时设备。需要干净设备时，在 Actions 手动运行界面把 `persist_profile` 取消勾选。持久模式下同一份数据同时只供一台设备使用，面板的 Runner Shell 关闭，其他设备操作照常。
 
 1. 首次进入 Android 后登录 TikTok 测试账号。验证结束前点「保存并关机」。
-2. 关机前清理 TikTok 的标准缓存，并在 Android 支持时回收空闲磁盘块。之后压缩并加密内部数据盘和密钥盘，保留账号与应用数据。分离的 SD 卡镜像不写入新备份。以 GitHub Actions 的 `PROFILE_SAVED` 和任务成功为准。任务到期或直接取消时，本次修改不会保存。
-3. 下次启动看到 `PROFILE_RESTORED` 后打开 TikTok。使用同一 Android 镜像、Emulator 和 AVD 配置。会话是否仍有效由 TikTok 决定。
+2. 关机前仅打包 TikTok 的应用数据，排除标准缓存和编译缓存。R2 对象为 `profiles/tiktok-v1.age`。同版 APK 单独存于私有状态仓库的 Release，按 SHA-256 校验。
+3. 新实例重装原版本 APK，再写入 TikTok 数据。看到 `PROFILE_RESTORED TIKTOK_ONLY` 后打开个人主页验证。任务到期或直接取消时，本次修改不保存。
 
-R2 只保留一份最新的加密备份，单份最多 5 GiB。保存或恢复失败时，已有备份继续保留。请用 Actions 的 `PROFILE_SAVED` 确认写入结果。
+首次迁移时会从旧的整盘备份启动。完成保存和新实例登录验证后，可删除旧对象 `profiles/phone-v1.tar.zst.age`。后续保存以 Actions 的 `PROFILE_SAVED` 和任务成功为准。Chrome 数据及系统帐号在新实例中从空白状态开始。
 
 ## 文件
 
@@ -60,7 +60,8 @@ R2 只保留一份最新的加密备份，单份最多 5 GiB。保存或恢复�
 |---|---|
 | `.github/workflows/cloud-phone.yml` | 云手机、控制面板、私有链接和 TikTok 安装 |
 | `control.py` | 面板后端（HTTP，端口 8090）：`/api/cmd`、`/api/app`、`/api/open`、`/api/tap`、`/api/swipe`、`/api/shot`、`/api/sh`（guest shell）、`/api/run`（runner shell） |
-| `avd_profile.py` | Android 数据盘的压缩、加密、R2 保存和恢复校验 |
+| `tiktok_profile.py` | TikTok 应用数据备份、同版本 APK 安装和恢复 |
+| `avd_profile.py` | R2 存储与旧数据盘备份的迁移读取 |
 | `panel.html` | 面板前端，iframe 内嵌 noVNC，左侧按钮 |
 | `nginx.conf` | basic auth + 同域反代；访问日志到 `/tmp/nginx-access.log`（含 `user=`） |
 | `phone.sh` | 本机一键起机并输出面板链接 |

@@ -4,29 +4,18 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import time
+
+from app_profile import adb, capture_data, get_apks, restore_data, shell
 
 CHROME = "com.android.chrome"
 TIKTOK = "com.zhiliaoapp.musically"
 APPS = (CHROME, TIKTOK)
 CHROME_DEPS = ("com.google.android.trichromelibrary", "com.google.android.webview")
-APP_MARKER = ".cloud-phone-app-profile-test"
 ROOT = Path(os.environ["RUNNER_TEMP"]) / "cloud-phone-app-test"
 SHOTS = ROOT / "shots"
-
-
-def adb(*args, timeout=45, check=True):
-    result = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
-    if check and result.returncode:
-        raise RuntimeError(f"adb {args[0]} failed (exit {result.returncode})")
-    return result.stdout
-
-
-def shell(*args, **kwargs):
-    return adb("shell", shlex.join(args), **kwargs).decode(errors="replace").strip()
 
 
 def wait_for(check, seconds, label):
@@ -74,83 +63,6 @@ def stop(emulator):
         except subprocess.TimeoutExpired:
             emulator.kill()
             emulator.wait()
-
-
-def get_apks(package, required=True):
-    paths = [line.removeprefix("package:") for line in shell("pm", "path", package, check=False).splitlines()
-             if line.startswith("package:")]
-    if not paths:
-        if required:
-            raise RuntimeError(f"Source package unavailable: {package}")
-        return []
-    # The same platform image already includes system APKs at their factory versions.
-    if package in CHROME_DEPS and not paths[0].startswith("/data/app/"):
-        return []
-    folder = ROOT / package
-    folder.mkdir()
-    files = []
-    for path in paths:
-        target = folder / Path(path).name
-        adb("pull", path, str(target), timeout=150)
-        files.append(target)
-    return files
-
-
-def app_paths(package):
-    roots = ("user/0", "user_de/0", "media/0/Android/data")
-    paths = []
-    for root in roots:
-        path = f"{root}/{package}"
-        if shell("sh", "-c", f"test -d {shlex.quote('/data/' + path)} && echo present", check=False) == "present":
-            paths.append(path)
-    if f"user/0/{package}" not in paths:
-        raise RuntimeError(f"App data unavailable: {package}")
-    return paths
-
-
-def capture_data(package):
-    paths = app_paths(package)
-    fields = [f"--exclude={path}/{name}" for path in paths for name in ("cache", "code_cache")]
-    adb("shell", "am", "force-stop", "--user", "0", package)
-    marker = f"/data/user/0/{package}/{APP_MARKER}"
-    shell("sh", "-c", f"echo verified > {shlex.quote(marker)}")
-    archive = ROOT / f"{package}.tar.zst"
-    tar = shlex.join(["tar", "-C", "/data", *fields, "-cf", "-", *paths])
-    with subprocess.Popen(["adb", "exec-out", tar], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as source:
-        subprocess.run(["zstd", "-q", "-T2", "-3", "-o", str(archive)], stdin=source.stdout, check=True, timeout=180)
-        source.stdout.close()
-        if source.wait(timeout=20):
-            raise RuntimeError(f"Could not export app data for {package}")
-    return archive, paths
-
-
-def restore_data(package, item):
-    archive, paths = item
-    shell("am", "force-stop", "--user", "0", package)
-    owners = {}
-    for path in paths:
-        if path.startswith("media/"):
-            continue
-        owner = shell("stat", "-c", "%u:%g", f"/data/{path}", check=False)
-        if re.fullmatch(r"\d+:\d+", owner):
-            owners[path] = owner
-    primary = owners.get(f"user/0/{package}")
-    if primary is None:
-        raise RuntimeError(f"Fresh package data directory unavailable: {package}")
-    with subprocess.Popen(["zstd", "-q", "-dc", str(archive)], stdout=subprocess.PIPE) as source:
-        result = subprocess.run(["adb", "shell", "-T", "tar -xpf - -C /data"], stdin=source.stdout,
-                                capture_output=True, timeout=150)
-        source.stdout.close()
-        if result.returncode or source.wait(timeout=20):
-            raise RuntimeError(f"Could not restore app data for {package}")
-    marker = f"/data/user/0/{package}/{APP_MARKER}"
-    if shell("cat", marker) != "verified":
-        raise RuntimeError(f"Restored app marker unavailable: {package}")
-    shell("rm", "-f", marker)
-    for path in paths:
-        if not path.startswith("media/"):
-            shell("chown", "-hR", owners.get(path, primary), f"/data/{path}")
-            shell("restorecon", "-RF", f"/data/{path}")
 
 
 def google_present():
@@ -207,10 +119,10 @@ def main():
         chrome_source = chrome_probe("seed")
         chrome_seeded_at = time.monotonic()
         capture_tiktok_baseline()
-        apks = {package: get_apks(package, required=package in APPS) for package in (*CHROME_DEPS, *APPS)}
+        apks = {package: get_apks(package, ROOT, required=package in APPS, skip_system=package in CHROME_DEPS) for package in (*CHROME_DEPS, *APPS)}
         if chrome_source == "preserved":
             time.sleep(max(0, chrome_seeded_at + 40 - time.monotonic()))
-        archives = {package: capture_data(package) for package in APPS}
+        archives = {package: capture_data(package, ROOT) for package in APPS}
         print("APP_TEST_CAPTURED", flush=True)
         shell("sync")
     finally:

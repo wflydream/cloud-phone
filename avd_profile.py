@@ -65,7 +65,7 @@ def read_config():
 
 
 class Storage:
-    def __init__(self, config):
+    def __init__(self, config, key=OBJECT):
         self.endpoint, self.bucket, access, secret, _ = config
         self.env = dict(os.environ, AWS_ACCESS_KEY_ID=access, AWS_SECRET_ACCESS_KEY=secret,
                         AWS_PAGER="", AWS_EC2_METADATA_DISABLED="true",
@@ -73,7 +73,8 @@ class Storage:
                         AWS_RESPONSE_CHECKSUM_VALIDATION="when_required")
         for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
             self.env.pop(name, None)
-        self.uri = f"s3://{self.bucket}/{OBJECT}"
+        self.key = key
+        self.uri = f"s3://{self.bucket}/{key}"
 
     def aws(self, *args):
         result = subprocess.run(
@@ -87,8 +88,8 @@ class Storage:
 
     def download(self, destination):
         value = json.loads(self.aws("s3api", "list-objects-v2", "--bucket", self.bucket,
-                                   "--prefix", OBJECT, "--max-keys", "1", "--output", "json"))
-        item = next((item for item in value.get("Contents", []) if item["Key"] == OBJECT), None)
+                                   "--prefix", self.key, "--max-keys", "1", "--output", "json"))
+        item = next((item for item in value.get("Contents", []) if item["Key"] == self.key), None)
         if item is None:
             return False
         if not 0 < item["Size"] <= MAX_ENCRYPTED:
@@ -104,7 +105,7 @@ class Storage:
             raise ProfileError(f"Encrypted profile size {size} bytes is outside the allowed range (max {MAX_ENCRYPTED})")
         self.aws("s3", "cp", str(source), self.uri, "--only-show-errors")
         result = json.loads(self.aws("s3api", "head-object", "--bucket", self.bucket, "--key",
-                                    OBJECT, "--query", "ContentLength", "--output", "json"))
+                                    self.key, "--query", "ContentLength", "--output", "json"))
         if result != size:
             raise ProfileError("Uploaded profile size does not match R2")
         print(f"PROFILE_SAVED {size} encrypted bytes")

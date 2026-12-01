@@ -7,7 +7,7 @@ on:
         description: "Keep the phone alive for N minutes"
         default: "50"
       persist_profile:
-        description: "Restore and enable saving the private Android profile"
+        description: "Restore and enable saving the private TikTok profile"
         type: boolean
         default: true
       app_profile_test:
@@ -55,7 +55,14 @@ jobs:
         if: (inputs.persist_profile || inputs.app_profile_test) && github.ref == 'refs/heads/main'
         env:
           CLOUD_PHONE_PROFILE_CONFIG: ${{ secrets.CLOUD_PHONE_PROFILE_CONFIG }}
-        run: python3 avd_profile.py restore
+          STATE_PAT: ${{ secrets.STATE_PAT }}
+          APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
+        run: |
+          if [ "$APP_PROFILE_TEST" = true ]; then
+            env -u STATE_PAT python3 avd_profile.py restore
+          else
+            python3 tiktok_profile.py prepare
+          fi
       - name: Phone + panel
         id: device
         env:
@@ -107,6 +114,9 @@ jobs:
           adb shell wm size 540x960; adb shell wm density 240
           for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0; done
           adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard || true
+          if [ "$PROFILE_ENABLED" = true ]; then
+            env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 tiktok_profile.py apply
+          fi
 
           # scrcpy 守护：挂了自动重启
           ( while true; do
@@ -235,23 +245,14 @@ jobs:
           done
           # 先收掉远程控制，再等模拟器进程退出。失败时保留 R2 上一个已保存版本。
           kill "$CONTROL_PID" "$TUNNEL_PID" 2>/dev/null || true
-          if adb shell pm path com.zhiliaoapp.musically | grep -q '^package:'; then
-            # 只清应用的标准缓存，保留应用数据及系统账号。
-            if timeout 30 adb shell pm clear --user 0 --cache-only com.zhiliaoapp.musically | grep -q '^Success'; then
-              echo "TikTok disposable cache cleared"
-            else
-              echo "TikTok cache cleanup skipped"
-            fi
-          fi
-          if adb shell sm help 2>&1 | grep -q 'fstrim'; then
-            timeout 90 adb shell sm fstrim >/dev/null 2>&1 || echo "Android free-block trim skipped"
-          fi
+          env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 tiktok_profile.py capture
           timeout 25 adb shell sync
           timeout 25 adb emu kill
           timeout 60 tail --pid="$EMULATOR_PID" -f /dev/null
           echo "save=true" >> "$GITHUB_OUTPUT"
-      - name: Encrypt and save private Android profile
+      - name: Encrypt and save TikTok profile
         if: steps.device.outputs.save == 'true'
         env:
           CLOUD_PHONE_PROFILE_CONFIG: ${{ secrets.CLOUD_PHONE_PROFILE_CONFIG }}
-        run: python3 avd_profile.py save
+          STATE_PAT: ${{ secrets.STATE_PAT }}
+        run: python3 tiktok_profile.py publish
