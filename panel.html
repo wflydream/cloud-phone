@@ -256,7 +256,7 @@ async function checkProfile() {
 }
 checkProfile();
 saveStop.onclick = async () => {
-  if (!window.confirm('保存本次 Android 数据并关机？')) return;
+  if (!window.confirm('保存本次 TikTok 数据并关机？')) return;
   saveStop.disabled = true;
   try {
     const response = await fetch('/api/profile/save-and-stop', {
