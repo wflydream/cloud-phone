@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 
 APP_MARKER = ".cloud-phone-app-profile"
@@ -73,6 +74,31 @@ def capture_data(package, work):
 
 
 
+def portable_tar(archive, destination):
+    # Older Android tar readers reject some extended numeric/PAX headers.
+    with subprocess.Popen(["zstd", "-q", "-dc", str(archive)], stdout=subprocess.PIPE) as source:
+        with (
+            tarfile.open(fileobj=source.stdout, mode="r|") as original,
+            tarfile.open(destination, "w", format=tarfile.GNU_FORMAT) as normalized,
+        ):
+            for entry in original:
+                item = tarfile.TarInfo(entry.name)
+                item.type = entry.type
+                item.linkname = entry.linkname
+                item.mode = entry.mode & 0o777
+                item.mtime = max(0, min(int(entry.mtime), 0o77777777777))
+                item.size = entry.size if entry.isfile() else 0
+                if entry.isfile():
+                    with original.extractfile(entry) as data:
+                        normalized.addfile(item, data)
+                else:
+                    normalized.addfile(item)
+        while source.stdout.read(65536):
+            pass
+        if source.wait(timeout=30):
+            raise RuntimeError("App archive decompression failed")
+
+
 def restore_data(package, item):
     archive, paths = item
     shell("am", "force-stop", "--user", "0", package)
@@ -90,8 +116,7 @@ def restore_data(package, item):
     try:
         with TemporaryDirectory(dir=archive.parent) as directory:
             raw = Path(directory) / "app.tar"
-            with raw.open("wb") as output:
-                subprocess.run(["zstd", "-q", "-dc", str(archive)], stdout=output, check=True, timeout=180)
+            portable_tar(archive, raw)
             with raw.open("rb") as data:
                 expected = hashlib.file_digest(data, "sha256").hexdigest()
             # The ADB file-transfer protocol preserves the binary tar across versions of adbd.
