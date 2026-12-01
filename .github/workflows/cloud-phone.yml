@@ -1,4 +1,5 @@
 name: cloud-phone
+run-name: ${{ inputs.app_profile_test && 'cloud-phone app test' || 'cloud-phone' }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,13 +10,17 @@ on:
         description: "Restore and enable saving the private Android profile"
         type: boolean
         default: true
+      app_profile_test:
+        description: "Test restoring only Chrome and TikTok on a fresh device"
+        type: boolean
+        default: false
 jobs:
   phone:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     concurrency:
-      group: cloud-phone-${{ inputs.persist_profile && github.ref == 'refs/heads/main' && 'profile' || github.run_id }}
+      group: cloud-phone-${{ inputs.persist_profile && !inputs.app_profile_test && github.ref == 'refs/heads/main' && 'profile' || github.run_id }}
       cancel-in-progress: false
     timeout-minutes: 350
     steps:
@@ -47,7 +52,7 @@ jobs:
           grep -qx phone /tmp/avds.txt
       - name: Restore private Android profile
         id: profile
-        if: inputs.persist_profile && github.ref == 'refs/heads/main'
+        if: (inputs.persist_profile || inputs.app_profile_test) && github.ref == 'refs/heads/main'
         env:
           CLOUD_PHONE_PROFILE_CONFIG: ${{ secrets.CLOUD_PHONE_PROFILE_CONFIG }}
         run: python3 avd_profile.py restore
@@ -55,12 +60,14 @@ jobs:
         id: device
         env:
           MINUTES: "${{ inputs.minutes }}"
-          PROFILE_ENABLED: ${{ steps.profile.outputs.enabled }}
+          PROFILE_ENABLED: ${{ !inputs.app_profile_test && steps.profile.outputs.enabled == 'true' && 'true' || 'false' }}
+          PROFILE_SOURCE_AVAILABLE: ${{ steps.profile.outputs.enabled }}
+          APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
           BASIC_USER: "${{ secrets.BASIC_USER }}"
           BASIC_PASS: "${{ secrets.BASIC_PASS }}"
           STATE_PAT: "${{ secrets.STATE_PAT }}"
           CLOUD_PHONE_HOSTNAME: ${{ vars.CLOUD_PHONE_HOSTNAME }}
-          CLOUD_PHONE_TUNNEL_TOKEN: ${{ steps.profile.outputs.enabled == 'true' && secrets.CLOUD_PHONE_TUNNEL_TOKEN || '' }}
+          CLOUD_PHONE_TUNNEL_TOKEN: ${{ !inputs.app_profile_test && steps.profile.outputs.enabled == 'true' && secrets.CLOUD_PHONE_TUNNEL_TOKEN || '' }}
         run: |
           [[ "$MINUTES" =~ ^[1-9][0-9]{0,2}$ ]] && (( MINUTES <= 350 )) || { echo 'minutes must be 1 to 350'; exit 1; }
           tunnel_token_file=""
@@ -79,6 +86,13 @@ jobs:
           ts() { date +%T; }
           Xvfb :99 -screen 0 1000x900x24 >/dev/null 2>&1 &
           export DISPLAY=:99
+          STATE_FILE=url.txt
+          if [ "$APP_PROFILE_TEST" = true ]; then
+            [ "$PROFILE_SOURCE_AVAILABLE" = true ] || { echo 'An existing profile on main is required'; exit 1; }
+            STATE_FILE=app-test-url.txt
+            export SHOTS_DIR="$RUNNER_TEMP/cloud-phone-app-test/shots"
+            env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 app_profile_test.py
+          fi
           emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 8192 -cores 4 \
             -gpu swiftshader_indirect -netdelay none -netspeed full \
             > /tmp/emu.log 2>&1 &
@@ -160,13 +174,13 @@ jobs:
           printf '%s' "$URL/panel.html" > /tmp/url.txt
           B64=$(base64 -w0 /tmp/url.txt)
           OLD=$(curl -s -H "Authorization: token $STATE_PAT" \
-                 "https://api.github.com/repos/wflydream/cloud-phone-state/contents/url.txt" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sha",""))' 2>/dev/null)
+                 "https://api.github.com/repos/wflydream/cloud-phone-state/contents/$STATE_FILE" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sha",""))' 2>/dev/null)
           for i in 1 2 3; do
             BODY=$(python3 -c 'import json,os,sys;print(json.dumps({"message":"cloud-phone run "+os.environ["GITHUB_RUN_ID"],"content":sys.argv[1],**({"sha":sys.argv[2]} if sys.argv[2] else {})}))' "$B64" "$OLD")
             if curl -s -X PUT -H "Authorization: token $STATE_PAT" \
                  -H 'Accept: application/vnd.github+json' \
                  -d "$BODY" \
-                 "https://api.github.com/repos/wflydream/cloud-phone-state/contents/url.txt" | grep -q '"content"'; then
+                 "https://api.github.com/repos/wflydream/cloud-phone-state/contents/$STATE_FILE" | grep -q '"content"'; then
               echo "url published to private state repo $(ts)"; break
             fi
             sleep 3

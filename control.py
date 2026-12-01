@@ -57,6 +57,7 @@ os.makedirs(SHOTS, exist_ok=True)
 
 ADB = ["adb", "shell"]
 PROFILE_DIR = Path(os.environ["PROFILE_CONTROL_DIR"]) if os.environ.get("PROFILE_CONTROL_DIR") else None
+RUNNER_SHELL_DISABLED = PROFILE_DIR is not None or os.environ.get("APP_PROFILE_TEST") == "true"
 PASTE_LOCK = threading.Lock()
 KEY_EVENTS = {
     "back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "recents": "KEYCODE_APP_SWITCH",
@@ -241,8 +242,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send_error(502, "App unavailable")
             self._send('{"r":"ok"}')
         elif u.path == "/api/run":
-            if PROFILE_DIR is not None:
-                return self.send_error(403, "Runner shell is disabled for persisted devices")
+            if RUNNER_SHELL_DISABLED:
+                return self.send_error(403, "Runner shell is disabled for this device")
             c = (parse_qs(u.query).get("cmd") or [""])[0]
             r = subprocess.run(c, shell=True, capture_output=True, timeout=280)
             self._send((r.stdout + r.stderr).decode(errors="replace")[-4000:] or "(no output)", "text/plain")
