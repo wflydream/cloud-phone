@@ -59,12 +59,23 @@ jobs:
           BASIC_USER: "${{ secrets.BASIC_USER }}"
           BASIC_PASS: "${{ secrets.BASIC_PASS }}"
           STATE_PAT: "${{ secrets.STATE_PAT }}"
+          CLOUD_PHONE_HOSTNAME: ${{ vars.CLOUD_PHONE_HOSTNAME }}
+          CLOUD_PHONE_TUNNEL_TOKEN: ${{ steps.profile.outputs.enabled == 'true' && secrets.CLOUD_PHONE_TUNNEL_TOKEN || '' }}
         run: |
           [[ "$MINUTES" =~ ^[1-9][0-9]{0,2}$ ]] && (( MINUTES <= 350 )) || { echo 'minutes must be 1 to 350'; exit 1; }
+          tunnel_token_file=""
           if [ "$PROFILE_ENABLED" = true ]; then
             export PROFILE_CONTROL_DIR="$RUNNER_TEMP/cloud-phone-profile-control"
             mkdir -m 700 "$PROFILE_CONTROL_DIR"
+            if [ -n "$CLOUD_PHONE_HOSTNAME" ]; then
+              [[ "$CLOUD_PHONE_HOSTNAME" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] && [ -n "$CLOUD_PHONE_TUNNEL_TOKEN" ] || {
+                echo 'Fixed panel hostname or tunnel token is misconfigured'; exit 1;
+              }
+              tunnel_token_file="$PROFILE_CONTROL_DIR/tunnel-token"
+              (umask 077; printf '%s' "$CLOUD_PHONE_TUNNEL_TOKEN" > "$tunnel_token_file")
+            fi
           fi
+          unset CLOUD_PHONE_TUNNEL_TOKEN
           ts() { date +%T; }
           Xvfb :99 -screen 0 1000x900x24 >/dev/null 2>&1 &
           export DISPLAY=:99
@@ -108,25 +119,37 @@ jobs:
 
           curl -sL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x /tmp/cloudflared
-          URL=""
-          for attempt in 1 2 3; do
-            /tmp/cloudflared tunnel --url http://localhost:8080 --no-autoupdate --protocol http2 > /tmp/tunnel.log 2>&1 &
+          if [ -n "$tunnel_token_file" ]; then
+            URL="https://$CLOUD_PHONE_HOSTNAME"
+            /tmp/cloudflared tunnel --no-autoupdate --protocol http2 run --token-file "$tunnel_token_file" > /tmp/tunnel.log 2>&1 &
             TUNNEL_PID=$!
-            for i in $(seq 1 45); do
-              URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log | head -1 || true)
-              if [ -n "$URL" ] || ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
+            for i in $(seq 1 30); do
+              panel_check=$(curl -s --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' "$URL/panel.html" || true)
+              if [ "$panel_check" = "303 $URL/login.html" ] || ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
               sleep 2
             done
-            if [ -n "$URL" ]; then break; fi
-            kill "$TUNNEL_PID" 2>/dev/null || true
-            wait "$TUNNEL_PID" 2>/dev/null || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "Quick tunnel not ready. Retrying after $((attempt * 20)) seconds."
-              sleep "$((attempt * 20))"
-            fi
-          done
-          [ -n "$URL" ] || { echo 'Quick tunnel provisioning failed'; exit 1; }
-          # 链接只写进私有仓库 cloud-phone-state（公开仓库日志里不出现 URL）
+            [ "$panel_check" = "303 $URL/login.html" ] || { echo 'Fixed panel tunnel did not become ready'; exit 1; }
+          else
+            URL=""
+            for attempt in 1 2 3; do
+              /tmp/cloudflared tunnel --url http://localhost:8080 --no-autoupdate --protocol http2 > /tmp/tunnel.log 2>&1 &
+              TUNNEL_PID=$!
+              for i in $(seq 1 45); do
+                URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log | head -1 || true)
+                if [ -n "$URL" ] || ! kill -0 "$TUNNEL_PID" 2>/dev/null; then break; fi
+                sleep 2
+              done
+              if [ -n "$URL" ]; then break; fi
+              kill "$TUNNEL_PID" 2>/dev/null || true
+              wait "$TUNNEL_PID" 2>/dev/null || true
+              if [ "$attempt" -lt 3 ]; then
+                echo "Quick tunnel not ready. Retrying after $((attempt * 20)) seconds."
+                sleep "$((attempt * 20))"
+              fi
+            done
+            [ -n "$URL" ] || { echo 'Quick tunnel provisioning failed'; exit 1; }
+          fi
+          # 私有状态仓库记录本次运行对应的面板链接。
           printf '%s' "$URL/panel.html" > /tmp/url.txt
           B64=$(base64 -w0 /tmp/url.txt)
           OLD=$(curl -s -H "Authorization: token $STATE_PAT" \

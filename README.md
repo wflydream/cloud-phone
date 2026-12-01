@@ -36,6 +36,10 @@ gh workflow run cloud-phone.yml -R wflydream/cloud-phone -f minutes=50
 
 面板链接从私有仓库 `wflydream/cloud-phone-state` 的 `url.txt` 读取，发布链接时记录对应的 Actions 运行编号。面板会先就绪，TikTok 安装完成后再打开 App。复用同一台手机可以继续使用当前登录状态。
 
+### 固定面板域名
+
+在 Cloudflare 创建专用的远程管理隧道，将固定域名指向该隧道，并把源站设为 `http://127.0.0.1:8080`。在 GitHub 仓库 Variables 配置 `CLOUD_PHONE_HOSTNAME`（只填域名），在 Secrets 配置 `CLOUD_PHONE_TUNNEL_TOKEN`。存档版启动后使用 `https://<固定域名>/panel.html`，手机关机后域名保留，面板随实例离线。临时版仍各自使用 Quick Tunnel。
+
 ## 跨任务保留 Android 数据
 
 给 GitHub 仓库配置 `CLOUD_PHONE_PROFILE_CONFIG`。它应是一份 JSON，字段为 `endpoint`、`bucket`、`access_key`、`secret_key` 和 `age_identity`。使用专用私有 R2 桶及只对该桶有读写权限的密钥。AGE 私钥使用 `age-keygen` 生成，整份配置只写入 Actions Secrets。
