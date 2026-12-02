@@ -179,13 +179,18 @@ def prepare(work, config, identity, scratch):
     unseal(sealed, identity, prepared)
     manifest = read_manifest(prepared)
     check_app_archive(prepared / APP_ARCHIVE, manifest["paths"])
-    require_private_repo()
-    runtime_sha = os.environ.get("TIKTOK_RUNTIME_SHA") or manifest["runtime_sha256"]
+    comparison_sha = os.environ.get("TIKTOK_RUNTIME_SHA")
+    runtime_sha = comparison_sha or manifest["runtime_sha256"]
     if not CHECKSUM.fullmatch(runtime_sha):
         raise ProfileError("Invalid experimental TikTok runtime checksum")
-    git_release("release", "download", tag({"runtime_sha256": runtime_sha}), "-R", STATE_REPO,
-                "--pattern", RUNTIME, "--dir", str(scratch))
     runtime = scratch / RUNTIME
+    if comparison_sha:
+        if not Storage(config, f"runtime-test/{comparison_sha}.tar").download(runtime):
+            raise ProfileError("Experimental TikTok runtime not found")
+    else:
+        require_private_repo()
+        git_release("release", "download", tag(manifest), "-R", STATE_REPO,
+                    "--pattern", RUNTIME, "--dir", str(scratch))
     if sha256(runtime) != runtime_sha:
         raise ProfileError("Downloaded TikTok runtime checksum mismatch")
     unpack_runtime(runtime, prepared / "apks")
