@@ -127,6 +127,7 @@ jobs:
           REGION_TEST: ${{ inputs.region_test }}
           REGION_NODE: ${{ inputs.region_node }}
           NATIVE_ARM: ${{ inputs.region_native_arm }}
+          ANDROID_API: ${{ inputs.region_android }}
           SAGEARC_REGION_RELAY: ${{ inputs.region_test && secrets.SAGEARC_REGION_RELAY || '' }}
           SAGEARC_REGION_NODES: ${{ inputs.region_test && secrets.SAGEARC_REGION_NODES || '' }}
           BASIC_USER: "${{ secrets.BASIC_USER }}"
@@ -190,14 +191,18 @@ jobs:
             env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 app_profile_test.py
           fi
           if [ "$NATIVE_ARM" = true ]; then
+            [[ "$ANDROID_API" =~ ^(34|35|36)$ ]] || exit 1
+            android_release=$((ANDROID_API - 20))
             android_data="$RUNNER_TEMP/redroid-data"
             mkdir -m 700 "$android_data"
-            docker run -d --rm --privileged --pull always --platform linux/arm64 --name cloud-phone-arm \
-              -p 127.0.0.1:5555:5555 -v "$android_data:/data" redroid/redroid:16.0.0_64only-latest \
+            docker run -d --privileged --pull always --platform linux/arm64 --name cloud-phone-arm \
+              -v "$android_data:/data" "redroid/redroid:${android_release}.0.0_64only-latest" \
               androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest androidboot.redroid_width=540 \
               androidboot.redroid_height=960 androidboot.redroid_dpi=240 ro.secure=0 >/dev/null
-            trap 'docker stop -t 5 cloud-phone-arm >/dev/null 2>&1 || true' EXIT
-            export ANDROID_SERIAL=127.0.0.1:5555
+            trap 'docker rm -f cloud-phone-arm >/dev/null 2>&1 || true' EXIT
+            android_ip=$(docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' cloud-phone-arm)
+            [[ "$android_ip" =~ ^[0-9.]+$ ]]
+            export ANDROID_SERIAL="$android_ip:5555"
             adb connect "$ANDROID_SERIAL" >/dev/null || true
           else
             emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 8192 -cores 4 \
@@ -206,14 +211,24 @@ jobs:
             EMULATOR_PID=$!
           fi
           wait_boot() {
-            timeout 480 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -qx 1; do
+            boot_timeout=480
+            if [ "$NATIVE_ARM" = true ]; then boot_timeout=220; fi
+            timeout "$boot_timeout" bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -qx 1; do
               if [ "$NATIVE_ARM" = true ]; then adb connect "$ANDROID_SERIAL" >/dev/null 2>&1 || true; fi
               sleep 5
             done'
           }
           if ! wait_boot; then
             echo "BOOT FAILED $(ts)"
-            if [ "$NATIVE_ARM" = true ]; then docker logs --tail 40 cloud-phone-arm; else tail -40 /tmp/emu.log; fi
+            if [ "$NATIVE_ARM" = true ]; then
+              docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' cloud-phone-arm
+              docker exec cloud-phone-arm sh -c 'getprop sys.boot_completed; getprop init.svc.adbd; getprop service.adb.tcp.port' || true
+              adb devices
+              sudo dmesg | grep -iE 'binder|redroid|cgroup' | tail -25 || true
+              docker logs --tail 40 cloud-phone-arm
+            else
+              tail -40 /tmp/emu.log
+            fi
             exit 1
           fi
           echo "boot $(ts)"
