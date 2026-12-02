@@ -1,0 +1,41 @@
+name: arm64-emulator-probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Verify hardware and official Android packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          if [ -c /dev/kvm ]; then echo 'KVM character device: present'; else echo 'KVM character device: absent'; fi
+          ls -l /dev/kvm 2>/dev/null || true
+          if command -v emulator >/dev/null; then
+            file "$(command -v emulator)"
+            emulator -accel-check || true
+          elif [ -x "${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator/emulator" ]; then
+            exe="${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator/emulator"
+            file "$exe"
+            "$exe" -accel-check || true
+          else
+            echo 'Runner image has no Android emulator binary'
+          fi
+          python3 - <<'PY'
+          import urllib.request, xml.etree.ElementTree as ET
+          repositories = ["repository2-3.xml", "repository2-1.xml"]
+          for name in repositories:
+              src = "https://dl.google.com/android/repository/" + name
+              with urllib.request.urlopen(src, timeout=18) as response:
+                  root = ET.parse(response).getroot()
+              for pkg in root.findall(".//remotePackage"):
+                  if pkg.attrib.get("path") != "emulator":
+                      continue
+                  for a in pkg.findall("archives/archive"):
+                      if a.findtext("host-os") == "linux":
+                          print("SDK emulator Linux archive", a.findtext("host-arch"), a.findtext("complete/url"))
+          PY
