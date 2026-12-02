@@ -18,6 +18,11 @@ on:
         description: "Read-only playback comparison through the temporary region relay"
         type: boolean
         default: false
+      region_node:
+        description: "Dedicated runner-side proxy for the region test"
+        type: choice
+        options: [relay, jp, sg]
+        default: relay
 jobs:
   phone:
     runs-on: ubuntu-latest
@@ -75,7 +80,9 @@ jobs:
           PROFILE_SOURCE_AVAILABLE: ${{ steps.profile.outputs.enabled }}
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
           REGION_TEST: ${{ inputs.region_test }}
+          REGION_NODE: ${{ inputs.region_node }}
           SAGEARC_REGION_RELAY: ${{ inputs.region_test && secrets.SAGEARC_REGION_RELAY || '' }}
+          SAGEARC_REGION_NODES: ${{ inputs.region_test && secrets.SAGEARC_REGION_NODES || '' }}
           BASIC_USER: "${{ secrets.BASIC_USER }}"
           BASIC_PASS: "${{ secrets.BASIC_PASS }}"
           STATE_PAT: "${{ secrets.STATE_PAT }}"
@@ -103,16 +110,31 @@ jobs:
           proxy_flags=()
           if [ "$REGION_TEST" = true ]; then
             [ "$PROFILE_SOURCE_AVAILABLE" = true ] && [ "$APP_PROFILE_TEST" != true ] || exit 1
-            STATE_FILE=region-test-url.txt
-            env -u STATE_PAT -u BASIC_USER -u BASIC_PASS node region_proxy.mjs > /tmp/region-proxy.log 2>&1 &
+            STATE_FILE="region-test-$GITHUB_RUN_ID-url.txt"
+            if [ "$REGION_NODE" = relay ]; then
+              env -u STATE_PAT -u BASIC_USER -u BASIC_PASS -u SAGEARC_REGION_NODES node region_proxy.mjs > /tmp/region-proxy.log 2>&1 &
+              expected_country=JP
+            else
+              case "$REGION_NODE" in jp) expected_country=JP ;; sg) expected_country=SG ;; *) exit 1 ;; esac
+              proxy_dir="$RUNNER_TEMP/region-proxy"
+              mkdir -m 700 "$proxy_dir"
+              (umask 077; printf '%s' "$SAGEARC_REGION_NODES" | jq -e --arg node "$REGION_NODE" '.[$node]' > "$proxy_dir/config.yaml")
+              unset SAGEARC_REGION_NODES
+              wget -q -c --timeout=15 --tries=3 -O "$proxy_dir/mihomo.gz" 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1-v1.19.34.gz'
+              printf '%s  %s\n' '0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c' "$proxy_dir/mihomo.gz" | sha256sum -c --status
+              gzip -dc "$proxy_dir/mihomo.gz" > "$proxy_dir/mihomo"
+              chmod 700 "$proxy_dir/mihomo"
+              env -u STATE_PAT -u BASIC_USER -u BASIC_PASS -u SAGEARC_REGION_RELAY "$proxy_dir/mihomo" -d "$proxy_dir" -f "$proxy_dir/config.yaml" > /tmp/region-proxy.log 2>&1 &
+            fi
             sleep 2
             proxy_url=http://127.0.0.1:29831
-            country=$(curl -fsS --max-time 18 --proxy "$proxy_url" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p')
-            [ "$country" = JP ] || { echo 'Japan relay verification failed'; exit 1; }
-            echo "Region relay: $country"
+            country=$(curl -sS --retry 1 --max-time 16 --proxy "$proxy_url" https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^loc=//p')
+            [ "$country" = "$expected_country" ] || { echo 'Region proxy verification failed'; exit 1; }
+            echo "Region proxy: $country"
+            curl -sS --max-time 20 --proxy "$proxy_url" -o /dev/null -w 'Region SDK status=%{http_code} bytes=%{size_download} seconds=%{time_total}\n' https://connect.tiktok-minis.com/drama/sdk.js || true
             proxy_flags=(-http-proxy "$proxy_url")
           fi
-          unset SAGEARC_REGION_RELAY
+          unset SAGEARC_REGION_RELAY SAGEARC_REGION_NODES
           if [ "$APP_PROFILE_TEST" = true ]; then
             [ "$PROFILE_SOURCE_AVAILABLE" = true ] || { echo 'An existing profile on main is required'; exit 1; }
             STATE_FILE=app-test-url.txt
