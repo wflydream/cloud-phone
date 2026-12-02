@@ -81,6 +81,7 @@ jobs:
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
           REGION_TEST: ${{ inputs.region_test }}
           TIKTOK_RUNTIME_SHA: ${{ inputs.region_test && inputs.region_runtime_sha || '' }}
+          TIKTOK_PINNED_RUNTIME_SHA: ${{ !inputs.region_test && !inputs.app_profile_test && vars.TIKTOK_PINNED_RUNTIME_SHA || '' }}
         run: |
           if [ "$APP_PROFILE_TEST" = true ]; then
             env -u STATE_PAT python3 avd_profile.py restore
