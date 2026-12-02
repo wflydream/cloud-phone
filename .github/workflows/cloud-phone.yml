@@ -36,9 +36,13 @@ on:
         description: "Use the signed runtime pinned for the regular phone in this isolated test"
         type: boolean
         default: false
+      region_native_arm:
+        description: "Run the isolated direct comparison in native ARM64 Android"
+        type: boolean
+        default: false
 jobs:
   phone:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.region_native_arm && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
     concurrency:
@@ -49,20 +53,38 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Enable ARM64 Android container support
+        if: inputs.region_native_arm
+        env:
+          REGION_TEST: ${{ inputs.region_test }}
+          REGION_NODE: ${{ inputs.region_node }}
+          APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
+        run: |
+          [ "$REGION_TEST" = true ] && [ "$REGION_NODE" = direct ] && [ "$APP_PROFILE_TEST" != true ] || {
+            echo 'Native ARM64 requires an isolated direct comparison'; exit 1;
+          }
+          [ "$(uname -m)" = aarch64 ]
+          grep -qw binder /proc/filesystems || sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
       - name: Enable KVM
+        if: '!inputs.region_native_arm'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Packages
+        env:
+          NATIVE_ARM: ${{ inputs.region_native_arm }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb x11vnc xclip xdotool novnc websockify scrcpy nginx age zstd >/dev/null
+          if [ "$NATIVE_ARM" = true ]; then sudo apt-get install -y -qq adb >/dev/null; fi
       - name: Env
+        if: '!inputs.region_native_arm'
         run: |
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
       - name: AVD
+        if: '!inputs.region_native_arm'
         env:
           ANDROID_API: ${{ inputs.region_test && inputs.region_android || '34' }}
         run: |
@@ -104,6 +126,7 @@ jobs:
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
           REGION_TEST: ${{ inputs.region_test }}
           REGION_NODE: ${{ inputs.region_node }}
+          NATIVE_ARM: ${{ inputs.region_native_arm }}
           SAGEARC_REGION_RELAY: ${{ inputs.region_test && secrets.SAGEARC_REGION_RELAY || '' }}
           SAGEARC_REGION_NODES: ${{ inputs.region_test && secrets.SAGEARC_REGION_NODES || '' }}
           BASIC_USER: "${{ secrets.BASIC_USER }}"
@@ -166,16 +189,43 @@ jobs:
             export SHOTS_DIR="$RUNNER_TEMP/cloud-phone-app-test/shots"
             env -u STATE_PAT -u BASIC_USER -u BASIC_PASS python3 app_profile_test.py
           fi
-          emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 8192 -cores 4 \
-            -gpu swiftshader_indirect -netdelay none -netspeed full "${proxy_flags[@]}" \
-            > /tmp/emu.log 2>&1 &
-          EMULATOR_PID=$!
-          wait_boot() { timeout 480 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 5; done'; }
-          if ! wait_boot; then echo "BOOT FAILED $(ts)"; tail -40 /tmp/emu.log; exit 1; fi
+          if [ "$NATIVE_ARM" = true ]; then
+            android_data="$RUNNER_TEMP/redroid-data"
+            mkdir -m 700 "$android_data"
+            docker run -d --rm --privileged --pull always --platform linux/arm64 --name cloud-phone-arm \
+              -p 127.0.0.1:5555:5555 -v "$android_data:/data" redroid/redroid:16.0.0_64only-latest \
+              androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest androidboot.redroid_width=540 \
+              androidboot.redroid_height=960 androidboot.redroid_dpi=240 ro.secure=0 >/dev/null
+            trap 'docker stop -t 5 cloud-phone-arm >/dev/null 2>&1 || true' EXIT
+            export ANDROID_SERIAL=127.0.0.1:5555
+            adb connect "$ANDROID_SERIAL" >/dev/null || true
+          else
+            emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -memory 8192 -cores 4 \
+              -gpu swiftshader_indirect -netdelay none -netspeed full "${proxy_flags[@]}" \
+              > /tmp/emu.log 2>&1 &
+            EMULATOR_PID=$!
+          fi
+          wait_boot() {
+            timeout 480 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -qx 1; do
+              if [ "$NATIVE_ARM" = true ]; then adb connect "$ANDROID_SERIAL" >/dev/null 2>&1 || true; fi
+              sleep 5
+            done'
+          }
+          if ! wait_boot; then
+            echo "BOOT FAILED $(ts)"
+            if [ "$NATIVE_ARM" = true ]; then docker logs --tail 40 cloud-phone-arm; else tail -40 /tmp/emu.log; fi
+            exit 1
+          fi
           echo "boot $(ts)"
 
           # adb root 会重启 adbd，把已连上的 scrcpy 踢掉（画面冻在最后一帧），所以必须放在 scrcpy 之前
           adb root >/dev/null 2>&1 || true; sleep 3
+          if [ "$NATIVE_ARM" = true ]; then
+            adb connect "$ANDROID_SERIAL" >/dev/null
+            [ "$(adb shell id -u | tr -d '\r')" = 0 ]
+            [ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = arm64-v8a ]
+            echo 'ANDROID_ARM64_NATIVE_READY'
+          fi
           # 分辨率也必须在 scrcpy 之前定好：启动后再改 wm size 会让 scrcpy 直接退出（黑屏）
           adb shell wm size 540x960; adb shell wm density 240
           for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0; done
@@ -207,7 +257,9 @@ jobs:
           [ "$panel_check" = '303 http://127.0.0.1:8080/login.html' ] || { echo 'Panel authentication failed to start'; tail -10 /tmp/nginx.log; exit 1; }
           echo "panel $(ts)"
 
-          curl -sL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          tunnel_arch=amd64
+          if [ "$NATIVE_ARM" = true ]; then tunnel_arch=arm64; fi
+          curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$tunnel_arch"
           chmod +x /tmp/cloudflared
           if [ -n "$tunnel_token_file" ]; then
             URL="https://$CLOUD_PHONE_HOSTNAME"
