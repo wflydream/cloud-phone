@@ -21,8 +21,12 @@ on:
       region_node:
         description: "Dedicated runner-side proxy for the region test"
         type: choice
-        options: [relay, jp, sg]
+        options: [relay, jp, sg, direct]
         default: relay
+      region_runtime_sha:
+        description: "Exact TikTok APK archive SHA-256 for a read-only comparison"
+        type: string
+        default: ''
       region_android:
         description: "Android image for the isolated region test"
         type: choice
@@ -76,6 +80,7 @@ jobs:
           STATE_PAT: ${{ secrets.STATE_PAT }}
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
           REGION_TEST: ${{ inputs.region_test }}
+          TIKTOK_RUNTIME_SHA: ${{ inputs.region_test && inputs.region_runtime_sha || '' }}
         run: |
           if [ "$APP_PROFILE_TEST" = true ]; then
             env -u STATE_PAT python3 avd_profile.py restore
@@ -124,6 +129,8 @@ jobs:
           if [ "$REGION_TEST" = true ]; then
             [ "$PROFILE_SOURCE_AVAILABLE" = true ] && [ "$APP_PROFILE_TEST" != true ] || exit 1
             STATE_FILE="region-test-$GITHUB_RUN_ID-url.txt"
+          fi
+          if [ "$REGION_TEST" = true ] && [ "$REGION_NODE" != direct ]; then
             if [ "$REGION_NODE" = relay ]; then
               env -u STATE_PAT -u BASIC_USER -u BASIC_PASS -u SAGEARC_REGION_NODES node region_proxy.mjs > /tmp/region-proxy.log 2>&1 &
               expected_country=JP
