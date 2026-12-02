@@ -23,6 +23,11 @@ on:
         type: choice
         options: [relay, jp, sg]
         default: relay
+      region_android:
+        description: "Android image for the isolated region test"
+        type: choice
+        options: ['34', '35']
+        default: '34'
 jobs:
   phone:
     runs-on: ubuntu-latest
@@ -50,11 +55,15 @@ jobs:
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
       - name: AVD
+        env:
+          ANDROID_API: ${{ inputs.region_test && inputs.region_android || '34' }}
         run: |
+          [[ "$ANDROID_API" =~ ^(34|35)$ ]] || exit 1
+          IMAGE="system-images;android-$ANDROID_API;google_apis;x86_64"
           sdkmanager --licenses <<< "y" >/dev/null 2>&1 || true
-          sdkmanager "system-images;android-34;google_apis;x86_64" 2>&1 | tail -3
+          sdkmanager "$IMAGE" 2>&1 | tail -3
           DEV=$(avdmanager list device -c | grep -qx pixel_6 && echo pixel_6 || echo pixel)
-          echo no | avdmanager create avd -n phone -k "system-images;android-34;google_apis;x86_64" -d "$DEV" || true
+          echo no | avdmanager create avd -n phone -k "$IMAGE" -d "$DEV" || true
           AVD_DIR=$(avdmanager list avd | sed -n 's/.*Path: \(.*\)\/[^/]*$/\1/p' | head -1)
           echo "ANDROID_AVD_HOME=$AVD_DIR" >> "$GITHUB_ENV"
           ANDROID_AVD_HOME="$AVD_DIR" emulator -list-avds | tee /tmp/avds.txt
@@ -66,11 +75,15 @@ jobs:
           CLOUD_PHONE_PROFILE_CONFIG: ${{ secrets.CLOUD_PHONE_PROFILE_CONFIG }}
           STATE_PAT: ${{ secrets.STATE_PAT }}
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
+          REGION_TEST: ${{ inputs.region_test }}
         run: |
           if [ "$APP_PROFILE_TEST" = true ]; then
             env -u STATE_PAT python3 avd_profile.py restore
           else
             python3 tiktok_profile.py prepare
+            if [ "$REGION_TEST" = true ]; then
+              [ -f "$RUNNER_TEMP/cloud-phone-tiktok/prepared/profile.json" ] || exit 1
+            fi
           fi
       - name: Phone + panel
         id: device
