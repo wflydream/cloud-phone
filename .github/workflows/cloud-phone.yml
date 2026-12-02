@@ -30,8 +30,12 @@ on:
       region_android:
         description: "Android image for the isolated region test"
         type: choice
-        options: ['34', '35']
+        options: ['34', '35', '36']
         default: '34'
+      region_use_pinned_runtime:
+        description: "Use the signed runtime pinned for the regular phone in this isolated test"
+        type: boolean
+        default: false
 jobs:
   phone:
     runs-on: ubuntu-latest
@@ -81,7 +85,7 @@ jobs:
           APP_PROFILE_TEST: ${{ inputs.app_profile_test }}
           REGION_TEST: ${{ inputs.region_test }}
           TIKTOK_RUNTIME_SHA: ${{ inputs.region_test && inputs.region_runtime_sha || '' }}
-          TIKTOK_PINNED_RUNTIME_SHA: ${{ !inputs.region_test && !inputs.app_profile_test && vars.TIKTOK_PINNED_RUNTIME_SHA || '' }}
+          TIKTOK_PINNED_RUNTIME_SHA: ${{ !inputs.app_profile_test && (!inputs.region_test || (inputs.region_use_pinned_runtime && !inputs.region_runtime_sha)) && vars.TIKTOK_PINNED_RUNTIME_SHA || '' }}
         run: |
           if [ "$APP_PROFILE_TEST" = true ]; then
             env -u STATE_PAT python3 avd_profile.py restore
