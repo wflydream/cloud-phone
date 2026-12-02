@@ -39,3 +39,21 @@ jobs:
                       if a.findtext("host-os") == "linux":
                           print("SDK emulator Linux archive", a.findtext("host-arch"), a.findtext("complete/url"))
           PY
+  native_android:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check ARM64 container prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -mr
+          if grep -qw binder /proc/filesystems || sudo modprobe binder_linux devices=binder,hwbinder,vndbinder; then
+            echo 'Android Binder available'
+          else
+            echo 'Android Binder unavailable'
+          fi
+          if test -d "/lib/modules/$(uname -r)/build"; then echo 'Matching kernel headers available'; fi
+          if test -r "/boot/config-$(uname -r)"; then
+            grep -E '^CONFIG_(ANDROID_BINDER_IPC|ANDROID_BINDERFS|MODULE_SIG_FORCE)=' "/boot/config-$(uname -r)" || true
+          fi
